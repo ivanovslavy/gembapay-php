@@ -5,7 +5,7 @@ namespace GembaPay;
 class GembaPay
 {
     private const BASE_URL = 'https://api.gembapay.com';
-    private const VERSION = '1.0.2';
+    private const VERSION = '1.0.3';
 
     private string $apiKey;
     private ?string $webhookSecret;
@@ -77,19 +77,24 @@ class GembaPay
     }
 
     /**
-     * Get payment details
+     * Get one of YOUR orders (authenticated, scoped to your account): orderId, status, amounts,
+     * customer email, metadata, payment.
+     *
+     * Uses the merchant API — the public /api/customer/payment/... routes take the checkout access
+     * token, not an orderId (orderIds are unique only within one merchant account).
      */
     public function getPayment(string $orderId): array
     {
-        return $this->request('GET', '/api/customer/payment/' . urlencode($orderId));
+        return $this->request('GET', '/api/merchant/payment/' . rawurlencode($orderId));
     }
 
     /**
-     * Check payment status
+     * Check the status of one of YOUR orders (authenticated, scoped to your account):
+     * { success, orderId, status, amountUsd, network, completedAt, isTestMode }
      */
     public function getPaymentStatus(string $orderId): array
     {
-        return $this->request('GET', '/api/customer/payment/' . urlencode($orderId) . '/status');
+        return $this->request('GET', '/api/merchant/payment-status/' . rawurlencode($orderId));
     }
 
     // ── Merchant ─────────────────────────────────────────

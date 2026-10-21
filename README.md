@@ -61,7 +61,9 @@ $payment = $gembapay->createPayment(
     description: 'Premium Plan'
 );
 
-// Redirect customer to unified checkout
+// Redirect customer to unified checkout (use paymentUrl as-is — it carries an unguessable token).
+// The page follows the customer's browser language (en/bg/es) and device theme;
+// to fix them: $payment['paymentUrl'] . '?lang=bg&theme=light'
 header('Location: ' . $payment['paymentUrl']);
 exit;
 ```
@@ -186,8 +188,8 @@ new GembaPay(
 | Method | Description |
 |--------|-------------|
 | `createPayment($orderId, $amount, $currency, $description)` | Create payment → returns array with `paymentUrl` |
-| `getPayment($orderId)` | Get payment details |
-| `getPaymentStatus($orderId)` | Check payment status |
+| `getPayment($orderId)` | Get one of your orders (status, amounts, customer email, payment) |
+| `getPaymentStatus($orderId)` | Status of one of your orders |
 | `listTransactions($params)` | List merchant transactions |
 | `getStats()` | Get merchant statistics |
 | `verifyWebhook($payload, $signature)` | Verify webhook signature → bool |
