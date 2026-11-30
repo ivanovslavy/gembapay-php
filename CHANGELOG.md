@@ -1,0 +1,49 @@
+# Changelog
+
+All notable changes to `gembapay/gembapay-php`. Versions follow [semver](https://semver.org); Packagist takes
+the version from the git tag.
+
+## 1.1.0 — 2026-11-30
+
+Aligned with the GembaPay backend (source of truth: the merchant API and the webhook signer).
+
+### Added
+- `verifyWebhookV2()` — verifies `X-GembaPay-Signature-V2` (`t=<unix>,v1=<hex>[,v1=<hex>]`,
+  `v1 = HMAC-SHA256(secret, "<t>.<raw body>")`) with a 5-minute replay window, exactly as the backend signs.
+- Secret rotation: any `v1=` may match (the backend signs with the new and the previous secret for 24 h);
+  the constructor also accepts a list of secrets.
+- `parseWebhook($rawBody, $headers, $requireV2 = true)`; `parseWebhookFromGlobals()` now verifies V2.
+- Refunds (API v1): `createRefund()`, `listRefunds()`, `getRefund()` with an `Idempotency-Key`.
+- Payment links (API v1): `createPaymentLink()`, `listPaymentLinks()`, `getPaymentLink()`,
+  `setPaymentLinkStatus()`, `deletePaymentLink()`.
+- `getMode()`; `GembaPayException::getErrorCode()` (the backend's `code`, e.g. `NO_PAYMENT_METHOD`) and
+  `getResponse()`.
+- PHPUnit tests, incl. a fixture signed by the backend's own signing code.
+
+### Changed
+- `parseWebhookFromGlobals()` requires Signature-V2 by default (the backend sends it on every webhook);
+  pass `false` to also accept the legacy header.
+- Error messages use the backend's `error` field first (it has no `message` on most errors).
+- The constructor rejects keys that do not start with `gembapay_` (the backend refuses them with 401).
+
+### Deprecated
+- `verifyWebhook()` (legacy signature, no replay protection) — still works, use `verifyWebhookV2()`.
+- `listTransactions()` — `/api/merchant/transactions` accepts only a dashboard login, so it always failed
+  with 401; it now throws a clear `not_available_with_api_key` error without calling the API.
+
+### Fixed
+- Runs on PHP 7.4 as declared (no `str_starts_with`).
+- README examples match the real request and response fields; it no longer promises a return to your site
+  after payment (GembaPay shows its own confirmation page).
+
+## 1.0.3
+- `getPayment()` / `getPaymentStatus()` use the merchant API.
+
+## 1.0.2
+- Docs: card + PayPal gateway.
+
+## 1.0.1
+- Webhook signature is verified as bare hex (no `sha256=` prefix).
+
+## 1.0.0
+- Initial release.

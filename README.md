@@ -2,7 +2,7 @@
 
 **Unified payment gateway for cards and PayPal.**
 
-Accept credit cards (via Stripe) and PayPal through a single API. Funds settle directly into the merchant's own connected account — GembaPay never holds your money.
+Accept credit cards (via Stripe, incl. Apple Pay and Google Pay) and PayPal through a single API. Funds settle directly into the merchant's own connected account — GembaPay never holds your money.
 
 [![Packagist](https://img.shields.io/packagist/v/gembapay/gembapay-php)](https://packagist.org/packages/gembapay/gembapay-php)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
@@ -12,12 +12,13 @@ Accept credit cards (via Stripe) and PayPal through a single API. Funds settle d
 
 ## Features
 
-- **One API, two payment methods** — Stripe (cards/Apple Pay/Google Pay) and PayPal
-- **Direct settlement** — Payments route straight into your own Stripe or PayPal account
-- **51+ currencies** — Price in any supported currency
-- **Test mode built-in** — Stripe and PayPal sandbox environments for development
-- **Zero dependencies** — Uses only PHP built-in curl and json extensions
-- **Laravel & WordPress compatible** — Works with any PHP framework
+- **One API, two payment methods** — Stripe (cards, Apple Pay, Google Pay, Link) and PayPal
+- **Direct settlement** — payments go straight into your own Stripe or PayPal account
+- **70 currencies** — price in any supported currency
+- **Signed webhooks** — timestamped `X-GembaPay-Signature-V2` with replay protection and secret rotation
+- **Refunds and payment links** — the merchant API v1, with idempotency keys
+- **Test mode** — `gembapay_test_…` keys use the Stripe and PayPal sandboxes
+- **Zero dependencies** — only the built-in curl and json extensions
 
 ## Install
 
@@ -31,100 +32,206 @@ composer require gembapay/gembapay-php
 use GembaPay\GembaPay;
 
 $gembapay = new GembaPay(
-    apiKey: 'gembapay_test_your_key',  // test key for development
-    webhookSecret: 'your_webhook_secret'
+    'gembapay_test_your_key',   // test key for development, gembapay_live_… in production
+    'whsec_your_webhook_secret' // Dashboard → Webhooks
 );
 
-// Create a payment
-$payment = $gembapay->createPayment(
-    orderId: 'ORDER-123',
-    amount: 100.00,
-    currency: 'EUR'
-);
+$payment = $gembapay->createPayment('ORDER-123', 100.00, 'EUR', 'Order #123');
 
 echo $payment['paymentUrl'];
-// → https://payment.gembapay.com/checkout/ORDER-123
+// → https://payment.gembapay.com/checkout/<access token>
 
 echo implode(', ', $payment['allowedMethods']);
 // → stripe, paypal
 ```
 
+All examples use positional arguments, so they run on PHP 7.4. On PHP 8 you can also use named arguments
+(`createPayment(orderId: 'ORDER-123', amount: 100.00, currency: 'EUR')`).
+
 ## Usage
 
-### Create Payment
+### Create a payment
 
 ```php
-$payment = $gembapay->createPayment(
-    orderId: 'ORDER-456',
-    amount: 49.99,
-    currency: 'USD',
-    description: 'Premium Plan'
-);
+$payment = $gembapay->createPayment('ORDER-456', 49.99, 'USD', 'Premium Plan');
 
-// Redirect customer to unified checkout (use paymentUrl as-is — it carries an unguessable token).
+// Redirect the customer to the hosted checkout. Use paymentUrl as-is — it carries an unguessable token.
 // The page follows the customer's browser language (en/bg/es) and device theme;
 // to fix them: $payment['paymentUrl'] . '?lang=bg&theme=light'
 header('Location: ' . $payment['paymentUrl']);
 exit;
 ```
 
-### Check Status
+`POST /api/merchant/payment-request` takes exactly four fields: `orderId` (unique per merchant account,
+in test and live together — a reused id returns `409`), `amount` (> 0, ≤ 1,000,000), `currency`
+(default `USD`) and `description`. The response (`201`):
+
+```json
+{
+  "success": true,
+  "orderId": "ORDER-456",
+  "paymentUrl": "https://payment.gembapay.com/checkout/…",
+  "amountUsd": "49.99",
+  "amountOriginal": 49.99,
+  "currencyOriginal": "USD",
+  "exchangeRate": 1,
+  "allowedMethods": ["stripe", "paypal"],
+  "expiresAt": "2026-12-01T08:00:00.000Z"
+}
+```
+
+`exchangeRate` is units of your currency per 1 USD (`amountUsd = amount / exchangeRate`).
+The payment request expires after 24 hours.
+
+**After payment the customer is not sent back to your site.** GembaPay shows its own confirmation page.
+Fulfil the order from the `payment.completed` webhook (or by polling `getPaymentStatus()`), not from a
+browser redirect.
+
+### Check status
 
 ```php
 $status = $gembapay->getPaymentStatus('ORDER-456');
+// { success, orderId, status, amountUsd, network, completedAt, isTestMode }
+echo $status['status'];   // pending | completed | expired | refunded
 
-echo $status['status'];   // 'completed'
-echo $status['network'];  // 'stripe' or 'paypal'
+$order = $gembapay->getPayment('ORDER-456');
+// { success, order: { orderId, status, amountOriginal, currencyOriginal, customerEmail, …,
+//   payment: { txHash, status, paymentMethod, confirmedAt } } }
+echo $order['order']['payment']['paymentMethod'] ?? ''; // card | apple_pay | google_pay | link | null (PayPal)
 ```
 
-### Webhook Handling
+### Webhooks
+
+Every webhook carries `X-GembaPay-Signature-V2: t=<unix>,v1=<hex>[,v1=<hex>]` where
+`v1 = HMAC-SHA256(secret, "<t>.<raw body>")`. `parseWebhookFromGlobals()` checks it against the
+**raw** body, rejects timestamps older than 5 minutes and returns the decoded event.
 
 ```php
 // webhook.php
-$gembapay = new GembaPay(
-    apiKey: $_ENV['GEMBAPAY_API_KEY'],
-    webhookSecret: $_ENV['GEMBAPAY_WEBHOOK_SECRET']
-);
+use GembaPay\GembaPay;
+use GembaPay\GembaPayException;
+
+$gembapay = new GembaPay(getenv('GEMBAPAY_API_KEY'), getenv('GEMBAPAY_WEBHOOK_SECRET'));
 
 try {
     $event = $gembapay->parseWebhookFromGlobals();
-
-    if ($event['event'] === 'payment.completed') {
-        $orderId = $event['payment']['orderId'];
-        $amount = $event['payment']['usdAmount'];
-        $method = $event['payment']['network'];
-
-        // Fulfill the order
-        fulfillOrder($orderId);
-    }
-
-    http_response_code(200);
-    echo json_encode(['received' => true]);
-
-} catch (\GembaPay\GembaPayException $e) {
+} catch (GembaPayException $e) {
     http_response_code(401);
-    echo json_encode(['error' => $e->getMessage()]);
+    exit;
+}
+
+// At-least-once delivery: GembaPay retries (after 2 s and 4 s, then hourly for 72 h) until you answer 2xx.
+// Use eventId to skip duplicates.
+if (alreadyProcessed($event['eventId'])) {
+    http_response_code(200);
+    exit;
+}
+
+switch ($event['event']) {
+    case 'payment.completed':
+        $p = $event['payment'];
+        // $p['orderId'], $p['amountOriginal'], $p['currencyOriginal'], $p['paymentProvider'] (stripe|paypal),
+        // $p['paymentMethod'], $p['txHash'], $event['testMode']
+        fulfillOrder($p['orderId']);
+        break;
+    case 'payment.refunded':   // $event['refund'] + $event['payment']['fullyRefunded']
+    case 'payment.failed':     // a declined attempt; the customer can still pay until expiry
+    case 'payment.expired':
+    case 'dispute.created':
+    case 'dispute.closed':
+        // …
+        break;
+}
+
+http_response_code(200);
+echo json_encode(['received' => true]);
+```
+
+`payment.completed` is always on. The other events (`payment.refunded`, `payment.failed`,
+`payment.expired`, `dispute.created`, `dispute.closed`, `subscription.*`) are switched on per event in
+the dashboard (Webhooks). Test samples from the dashboard's "Send test" button carry `"test": true`.
+
+**Secret rotation.** After you rotate the secret in the dashboard, GembaPay signs every webhook with the
+new **and** the previous secret for 24 hours (two `v1=` values). Either secret verifies, so you can update
+your configuration within that window. You may also pass both while you switch:
+
+```php
+$gembapay = new GembaPay($apiKey, [$newSecret, $oldSecret]);
+```
+
+Verifying by hand:
+
+```php
+$raw    = file_get_contents('php://input');                 // the raw bytes, never a re-encoded copy
+$header = $_SERVER['HTTP_X_GEMBAPAY_SIGNATURE_V2'] ?? '';
+if ($gembapay->verifyWebhookV2($raw, $header)) {
+    $event = json_decode($raw, true);
 }
 ```
 
-Or verify manually:
+The legacy `X-GembaPay-Signature` header (bare HMAC over the body, no timestamp) is still sent for old
+integrations. `verifyWebhook()` checks it but is deprecated; `parseWebhook($raw, $headers, false)` falls back
+to it only when no V2 header is present.
+
+### Refunds (API v1)
+
+The API key needs the `refunds:write` permission (Dashboard → API Keys → Permissions). Card (Stripe) and PayPal
+payments can be refunded, fully or partly, in the payment currency.
 
 ```php
-$payload = file_get_contents('php://input');
-$signature = $_SERVER['HTTP_X_GEMBAPAY_SIGNATURE'] ?? '';
+// Keep the idempotency key with your own refund record and send the SAME key when you retry.
+$refund = $gembapay->createRefund('ORDER-456', '10.00', 'Damaged item', 'refund-ORDER-456-1');
+// { id, orderId, amount, currency, status: pending|succeeded|failed, reason, source, provider, … }
 
-if ($gembapay->verifyWebhook($payload, $signature)) {
-    $data = json_decode($payload, true);
-    // Process event...
-}
+$refunds = $gembapay->listRefunds('ORDER-456');
+$refund  = $gembapay->getRefund($refund['id']);
 ```
 
-### Transactions & Stats
+Leave the amount out (`null`) to refund everything that is left.
+
+### Payment links (API v1)
+
+The API key needs `payment_links:write` to create, change or delete links. A test key creates test links.
 
 ```php
-$transactions = $gembapay->listTransactions();
+$link = $gembapay->createPaymentLink([
+    'amount' => 25,          // leave out to let the payer choose
+    'currency' => 'EUR',
+    'description' => 'Workshop ticket',
+    'multiUse' => true,
+    'maxUses' => 50,
+]);
+
+$links = $gembapay->listPaymentLinks();
+$gembapay->setPaymentLinkStatus($link['id'], 'disabled');
+$gembapay->deletePaymentLink($link['id']);
+```
+
+### Statistics
+
+```php
 $stats = $gembapay->getStats();
+// { success, stats: { totalRevenue, totalTransactions, successRate, recentTransactions } } — last 30 days, USD
 ```
+
+### Errors
+
+Every API error throws `GembaPay\GembaPayException`:
+
+```php
+try {
+    $gembapay->createPayment('ORDER-789', 10, 'EUR');
+} catch (GembaPayException $e) {
+    $e->getStatusCode(); // 400, 401, 403, 409, …
+    $e->getErrorCode();  // e.g. NO_PAYMENT_METHOD, missing_scope, idempotency_key_reused
+    $e->getMessage();    // the backend's "error" text
+    $e->getResponse();   // the decoded error body
+}
+```
+
+Common cases: `401` invalid, disabled or expired key · `403 KYC verification required` (live key before KYC
+is approved) · `400 NO_PAYMENT_METHOD` (connect Stripe or PayPal first — in test mode too) · `409 Order ID
+already exists` · `403 missing_scope` (v1 write without the permission).
 
 ## Laravel Integration
 
@@ -137,64 +244,67 @@ $stats = $gembapay->getStats();
 
 // app/Providers/AppServiceProvider.php
 $this->app->singleton(GembaPay::class, function () {
-    return new GembaPay(
-        apiKey: config('services.gembapay.api_key'),
-        webhookSecret: config('services.gembapay.webhook_secret')
-    );
+    return new GembaPay(config('services.gembapay.api_key'), config('services.gembapay.webhook_secret'));
 });
 
 // In your controller
 public function checkout(Request $request, GembaPay $gembapay)
 {
-    $payment = $gembapay->createPayment(
-        orderId: $request->order_id,
-        amount: $request->amount,
-        currency: $request->currency ?? 'USD'
-    );
+    $payment = $gembapay->createPayment($request->order_id, $request->amount, $request->currency ?? 'USD');
 
     return redirect($payment['paymentUrl']);
+}
+
+// Webhook route (exclude it from CSRF): verify against the raw body
+public function webhook(Request $request, GembaPay $gembapay)
+{
+    $event = $gembapay->parseWebhook($request->getContent(), $request->headers->all());
+    // …
+    return response()->json(['received' => true]);
 }
 ```
 
 ## Test Mode
 
-Use test API keys (`gembapay_test_...`) for development. Test mode automatically uses:
+Use test API keys (`gembapay_test_…`) for development. Live keys (`gembapay_live_…`) need approved KYC.
+The mode comes from the key; test and live objects never mix in API v1.
 
-| Method | Test Environment |
+| Method | Test environment |
 |--------|-----------------|
-| Stripe | Test cards (`4242 4242 4242 4242`) |
+| Stripe | Test cards (`4242 4242 4242 4242` succeeds, `4000 0000 0000 0002` is declined) |
 | PayPal | Sandbox accounts |
 
 ```php
-$gembapay = new GembaPay(apiKey: 'gembapay_test_your_key');
+$gembapay = new GembaPay('gembapay_test_your_key');
 var_dump($gembapay->isTestMode()); // true
 ```
 
+Test mode also needs Stripe or PayPal connected in the dashboard, otherwise `createPayment()` returns
+`400 NO_PAYMENT_METHOD`.
+
 ## API Reference
 
-### Constructor
+| Method | Endpoint | Returns |
+|--------|----------|---------|
+| `createPayment($orderId, $amount, $currency = 'USD', $description = null)` | `POST /api/merchant/payment-request` | response incl. `paymentUrl` |
+| `getPayment($orderId)` | `GET /api/merchant/payment/:orderId` | `{ success, order }` |
+| `getPaymentStatus($orderId)` | `GET /api/merchant/payment-status/:orderId` | `{ success, orderId, status, … }` |
+| `getStats()` | `GET /api/merchant/stats` | `{ success, stats }` |
+| `createRefund($orderId, $amount = null, $reason = null, $idempotencyKey = null)` | `POST /api/v1/refunds` | refund |
+| `listRefunds($orderId = null, $limit = null)` | `GET /api/v1/refunds` | refunds |
+| `getRefund($id)` | `GET /api/v1/refunds/:id` | refund |
+| `createPaymentLink($params, $idempotencyKey = null)` | `POST /api/v1/payment-links` | payment link |
+| `listPaymentLinks()` | `GET /api/v1/payment-links` | payment links |
+| `getPaymentLink($id)` | `GET /api/v1/payment-links/:id` | payment link + uses |
+| `setPaymentLinkStatus($id, 'active'\|'disabled')` | `PATCH /api/v1/payment-links/:id` | payment link |
+| `deletePaymentLink($id)` | `DELETE /api/v1/payment-links/:id` | `{ success, ok }` |
+| `verifyWebhookV2($rawBody, $header, $toleranceSec = 300)` | — | bool |
+| `parseWebhook($rawBody, $headers, $requireV2 = true)` | — | event |
+| `parseWebhookFromGlobals($requireV2 = true)` | — | event |
+| `verifyWebhook($rawBody, $signature)` | — | bool (legacy, deprecated) |
+| `isTestMode()`, `getMode()` | — | bool, `test`/`live` |
 
-```php
-new GembaPay(
-    string $apiKey,               // Required
-    ?string $webhookSecret = null, // For webhook verification
-    ?string $baseUrl = null,       // Custom API URL
-    int $timeout = 30              // Timeout in seconds
-)
-```
-
-### Methods
-
-| Method | Description |
-|--------|-------------|
-| `createPayment($orderId, $amount, $currency, $description)` | Create payment → returns array with `paymentUrl` |
-| `getPayment($orderId)` | Get one of your orders (status, amounts, customer email, payment) |
-| `getPaymentStatus($orderId)` | Status of one of your orders |
-| `listTransactions($params)` | List merchant transactions |
-| `getStats()` | Get merchant statistics |
-| `verifyWebhook($payload, $signature)` | Verify webhook signature → bool |
-| `parseWebhookFromGlobals()` | Parse & verify from PHP globals |
-| `isTestMode()` | Check if using test mode |
+`listTransactions()` is deprecated: that endpoint accepts only a dashboard login, never an API key.
 
 ## Fee Structure
 
@@ -208,6 +318,15 @@ new GembaPay(
 - PHP >= 7.4
 - ext-curl
 - ext-json
+
+## Development
+
+```bash
+composer install
+composer test
+```
+
+`tests/fixtures/webhook-v2.json` holds signatures produced by the GembaPay backend's own signing code.
 
 ## Links
 

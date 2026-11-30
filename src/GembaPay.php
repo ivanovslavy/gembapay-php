@@ -2,74 +2,108 @@
 
 namespace GembaPay;
 
+/**
+ * GembaPay PHP SDK.
+ *
+ * Mirrors the GembaPay merchant API (https://api.gembapay.com):
+ *   - POST /api/merchant/payment-request          createPayment()
+ *   - GET  /api/merchant/payment/:orderId          getPayment()
+ *   - GET  /api/merchant/payment-status/:orderId   getPaymentStatus()
+ *   - GET  /api/merchant/stats                     getStats()
+ *   - /api/v1/refunds                              createRefund(), listRefunds(), getRefund()
+ *   - /api/v1/payment-links                        createPaymentLink(), listPaymentLinks(), ...
+ * and verifies webhooks exactly as the backend signs them (X-GembaPay-Signature-V2).
+ *
+ * Test or live is decided by the API key prefix: gembapay_test_… = test mode, gembapay_live_… = live.
+ */
 class GembaPay
 {
-    private const BASE_URL = 'https://api.gembapay.com';
-    private const VERSION = '1.0.3';
+    public const VERSION = '1.1.0';
 
-    private string $apiKey;
-    private ?string $webhookSecret;
-    private string $baseUrl;
-    private int $timeout;
-    private bool $isTestMode;
+    /** Allowed clock difference for a Signature-V2 timestamp (seconds). */
+    public const SIGNATURE_TOLERANCE_SEC = 300;
+
+    private const BASE_URL = 'https://api.gembapay.com';
+
+    /** @var string */
+    private $apiKey;
+
+    /** @var string[] Webhook secrets to try (current first; add the previous one while rotating). */
+    private $webhookSecrets = [];
+
+    /** @var string */
+    private $baseUrl;
+
+    /** @var int */
+    private $timeout;
+
+    /** @var bool */
+    private $isTestMode;
 
     /**
-     * Initialize GembaPay client
-     *
-     * @param string      $apiKey        API key (gembapay_test_... or gembapay_live_...)
-     * @param string|null $webhookSecret Webhook signing secret
-     * @param string|null $baseUrl       Custom base URL
-     * @param int         $timeout       Request timeout in seconds (default: 30)
+     * @param string               $apiKey        API key (gembapay_test_… or gembapay_live_…)
+     * @param string|string[]|null $webhookSecret Webhook signing secret (whsec_…). Pass an array to accept
+     *                                            more than one secret (e.g. [new, old] while you rotate).
+     * @param string|null          $baseUrl       Custom base URL (default https://api.gembapay.com)
+     * @param int                  $timeout       Request timeout in seconds (default 30)
      */
-    public function __construct(
-        string $apiKey,
-        ?string $webhookSecret = null,
-        ?string $baseUrl = null,
-        int $timeout = 30
-    ) {
-        if (empty($apiKey)) {
-            throw new GembaPayException('API key is required. Get yours at https://merchant.gembapay.com');
+    public function __construct(string $apiKey, $webhookSecret = null, ?string $baseUrl = null, int $timeout = 30)
+    {
+        if ($apiKey === '') {
+            throw new GembaPayException('API key is required. Create one in the merchant dashboard (API Keys).', null, 'missing_api_key');
+        }
+        if (strpos($apiKey, 'gembapay_') !== 0) {
+            // Same rule as the backend: anything else is refused with 401 "Invalid API key format".
+            throw new GembaPayException('Invalid API key format: the key must start with gembapay_', null, 'invalid_api_key');
         }
 
         $this->apiKey = $apiKey;
-        $this->webhookSecret = $webhookSecret;
+        $this->webhookSecrets = self::normalizeSecrets($webhookSecret);
         $this->baseUrl = rtrim($baseUrl ?? self::BASE_URL, '/');
         $this->timeout = $timeout;
-        $this->isTestMode = str_starts_with($apiKey, 'gembapay_test_');
+        $this->isTestMode = strpos($apiKey, 'gembapay_test_') === 0;
     }
 
-    /**
-     * Check if using test mode
-     */
+    /** True for a gembapay_test_… key (Stripe/PayPal sandbox, nothing is charged). */
     public function isTestMode(): bool
     {
         return $this->isTestMode;
     }
 
+    /** "test" or "live" — legacy keys without _test_/_live_ are live, as on the backend. */
+    public function getMode(): string
+    {
+        return $this->isTestMode ? 'test' : 'live';
+    }
+
     // ── Payments ─────────────────────────────────────────
 
     /**
-     * Create a payment request
+     * Create a payment request: POST /api/merchant/payment-request → HTTP 201
+     * { success, orderId, paymentUrl, amountUsd, amountOriginal, currencyOriginal, exchangeRate,
+     *   allowedMethods, expiresAt }.
      *
-     * @param string      $orderId     Your unique order identifier
-     * @param float       $amount      Payment amount
-     * @param string      $currency    Currency code (default: USD)
-     * @param string|null $description Payment description
-     * @return array Payment data including paymentUrl
+     * Redirect the customer to paymentUrl. The request expires after 24 hours. GembaPay does not send
+     * the customer back to your site: after paying they see GembaPay's confirmation page, and your
+     * system learns the result from the payment.completed webhook (or getPaymentStatus()).
+     *
+     * @param string       $orderId     Your order id — unique per merchant account (409 if it was used before,
+     *                                  in test or live)
+     * @param float|string $amount      Amount in $currency, > 0 and ≤ 1,000,000
+     * @param string       $currency    ISO code (default USD)
+     * @param string|null  $description Shown on the checkout page (default "Payment for <orderId>")
      */
-    public function createPayment(
-        string $orderId,
-        float $amount,
-        string $currency = 'USD',
-        ?string $description = null
-    ): array {
+    public function createPayment(string $orderId, $amount, string $currency = 'USD', ?string $description = null): array
+    {
+        if ($orderId === '') {
+            throw new GembaPayException('orderId is required', null, 'missing_param');
+        }
         $body = [
             'orderId' => $orderId,
-            'amount' => $amount,
-            'currency' => $currency,
+            'amount' => is_string($amount) ? $amount : (float) $amount,
+            'currency' => strtoupper($currency),
         ];
-
-        if ($description !== null) {
+        if ($description !== null && $description !== '') {
             $body['description'] = $description;
         }
 
@@ -77,11 +111,10 @@ class GembaPay
     }
 
     /**
-     * Get one of YOUR orders (authenticated, scoped to your account): orderId, status, amounts,
-     * customer email, metadata, payment.
-     *
-     * Uses the merchant API — the public /api/customer/payment/... routes take the checkout access
-     * token, not an orderId (orderIds are unique only within one merchant account).
+     * One of YOUR orders (scoped to your account):
+     * { success, order: { orderId, status, amountUsd, amountOriginal, currency, currencyOriginal, description,
+     *   customerEmail, metadata, network, paymentMode, merchantAddress, isTestMode, createdAt, completedAt,
+     *   expiresAt, payment: { txHash, blockNumber, status, paymentMethod, confirmedAt } | null } }
      */
     public function getPayment(string $orderId): array
     {
@@ -89,8 +122,9 @@ class GembaPay
     }
 
     /**
-     * Check the status of one of YOUR orders (authenticated, scoped to your account):
+     * Status of one of YOUR orders:
      * { success, orderId, status, amountUsd, network, completedAt, isTestMode }
+     * status: pending | completed | expired | refunded …
      */
     public function getPaymentStatus(string $orderId): array
     {
@@ -100,109 +134,361 @@ class GembaPay
     // ── Merchant ─────────────────────────────────────────
 
     /**
-     * List merchant transactions
-     */
-    public function listTransactions(array $params = []): array
-    {
-        $query = !empty($params) ? '?' . http_build_query($params) : '';
-        return $this->request('GET', '/api/merchant/transactions' . $query);
-    }
-
-    /**
-     * Get merchant statistics
+     * Last 30 days, in USD: { success, stats: { totalRevenue, totalTransactions, successRate, recentTransactions } }
      */
     public function getStats(): array
     {
         return $this->request('GET', '/api/merchant/stats');
     }
 
-    // ── Webhooks ─────────────────────────────────────────
+    /**
+     * @deprecated 1.1.0 GET /api/merchant/transactions accepts only a dashboard login (JWT), never an API
+     *             key — it always answered 401. Use getPayment()/getPaymentStatus() per order instead.
+     */
+    public function listTransactions(array $params = []): array
+    {
+        throw new GembaPayException(
+            'listTransactions() is not available with an API key: /api/merchant/transactions requires a dashboard login. Use getPayment() or getPaymentStatus().',
+            null,
+            'not_available_with_api_key'
+        );
+    }
+
+    // ── Refunds (API v1) ─────────────────────────────────
 
     /**
-     * Verify webhook signature
+     * Refund a completed card (Stripe) or PayPal payment, fully or partly: POST /api/v1/refunds.
+     * The API key needs the "refunds:write" permission (dashboard → API Keys → Permissions).
      *
-     * @param string $payload   Raw request body
-     * @param string $signature Value of X-GembaPay-Signature header
-     * @return bool
+     * @param string            $orderId        Your order id
+     * @param float|string|null $amount         In the payment currency, at most 2 decimals; null = everything left
+     * @param string|null       $reason
+     * @param string|null       $idempotencyKey Pass the SAME key when you retry after a timeout so the refund
+     *                                          cannot happen twice (8–255 chars: A-Z a-z 0-9 _ - : .).
+     *                                          Default: a new random key.
+     * @return array The refund { id, orderId, amount, currency, status, reason, source, provider,
+     *               providerRefundId, failureReason, testMode, createdAt }
      */
-    public function verifyWebhook(string $payload, string $signature): bool
+    public function createRefund(string $orderId, $amount = null, ?string $reason = null, ?string $idempotencyKey = null): array
     {
-        if (empty($this->webhookSecret)) {
-            throw new GembaPayException('webhookSecret is required for signature verification');
+        if ($orderId === '') {
+            throw new GembaPayException('orderId is required', null, 'missing_param');
         }
+        $body = ['orderId' => $orderId];
+        if ($amount !== null && $amount !== '') {
+            // The backend wants a plain decimal with at most 2 decimals ("10", "10.5", "10.50").
+            $body['amount'] = is_string($amount) ? trim($amount) : number_format((float) $amount, 2, '.', '');
+        }
+        if ($reason !== null && $reason !== '') {
+            $body['reason'] = $reason;
+        }
+        $res = $this->request('POST', '/api/v1/refunds', $body, ['Idempotency-Key' => $idempotencyKey ?? self::newIdempotencyKey()]);
 
-        // GembaPay signs webhooks as BARE hex HMAC-SHA256 (no "sha256=" prefix) over the raw body.
-        $expected = hash_hmac('sha256', $payload, $this->webhookSecret);
-
-        return hash_equals($expected, $signature);
+        return $res['refund'] ?? [];
     }
 
     /**
-     * Parse and verify webhook from global request
+     * Refunds of this key's mode, newest first.
      *
-     * @return array Parsed webhook event
+     * @return array[] refunds
      */
-    public function parseWebhookFromGlobals(): array
+    public function listRefunds(?string $orderId = null, ?int $limit = null): array
     {
-        $payload = file_get_contents('php://input');
-        $signature = $_SERVER['HTTP_X_GEMBAPAY_SIGNATURE'] ?? '';
+        $q = [];
+        if ($orderId !== null && $orderId !== '') {
+            $q['orderId'] = $orderId;
+        }
+        if ($limit !== null) {
+            $q['limit'] = $limit;
+        }
+        $res = $this->request('GET', '/api/v1/refunds' . ($q ? '?' . http_build_query($q) : ''));
 
-        if (!$this->verifyWebhook($payload, $signature)) {
-            throw new GembaPayException('Invalid webhook signature', 401);
+        return $res['refunds'] ?? [];
+    }
+
+    public function getRefund(string $refundId): array
+    {
+        if ($refundId === '') {
+            throw new GembaPayException('refundId is required', null, 'missing_param');
+        }
+        $res = $this->request('GET', '/api/v1/refunds/' . rawurlencode($refundId));
+
+        return $res['refund'] ?? [];
+    }
+
+    // ── Payment links (API v1) ───────────────────────────
+
+    /**
+     * Create a payment link. Needs the "payment_links:write" permission. A test key creates a test link,
+     * a live key a live link (any "mode"/"isTestMode" you pass is ignored by the backend).
+     *
+     * @param array       $params { amount?, currency?, description?, methods?, multiUse?, maxUses?,
+     *                            maxTotalAmount?, expiresAt?, customerFields?, merchantNotify? }
+     *                            Leave amount out to let the payer choose the amount.
+     * @param string|null $idempotencyKey See createRefund().
+     * @return array The payment link
+     */
+    public function createPaymentLink(array $params = [], ?string $idempotencyKey = null): array
+    {
+        $res = $this->request('POST', '/api/v1/payment-links', $params, ['Idempotency-Key' => $idempotencyKey ?? self::newIdempotencyKey()]);
+
+        return $res['paymentLink'] ?? [];
+    }
+
+    /** @return array[] Payment links of this key's mode */
+    public function listPaymentLinks(): array
+    {
+        $res = $this->request('GET', '/api/v1/payment-links');
+
+        return $res['paymentLinks'] ?? [];
+    }
+
+    /** The link with its completed payments ("uses"). */
+    public function getPaymentLink(string $id): array
+    {
+        if ($id === '') {
+            throw new GembaPayException('id is required', null, 'missing_param');
+        }
+        $res = $this->request('GET', '/api/v1/payment-links/' . rawurlencode($id));
+
+        return $res['paymentLink'] ?? [];
+    }
+
+    /** @param string $status "active" or "disabled" */
+    public function setPaymentLinkStatus(string $id, string $status): array
+    {
+        if ($id === '') {
+            throw new GembaPayException('id is required', null, 'missing_param');
+        }
+        if (!in_array($status, ['active', 'disabled'], true)) {
+            throw new GembaPayException('status must be "active" or "disabled"', null, 'invalid_param');
+        }
+        $res = $this->request('PATCH', '/api/v1/payment-links/' . rawurlencode($id), ['status' => $status]);
+
+        return $res['paymentLink'] ?? [];
+    }
+
+    /** Delete a link (its payment history is kept). Returns { success, ok }. */
+    public function deletePaymentLink(string $id): array
+    {
+        if ($id === '') {
+            throw new GembaPayException('id is required', null, 'missing_param');
         }
 
-        $data = json_decode($payload, true);
+        return $this->request('DELETE', '/api/v1/payment-links/' . rawurlencode($id));
+    }
 
-        if (json_last_error() !== JSON_ERROR_NONE) {
-            throw new GembaPayException('Invalid webhook payload');
+    // ── Webhooks ─────────────────────────────────────────
+
+    /**
+     * Verify the X-GembaPay-Signature-V2 header (recommended — GembaPay sends it on every webhook).
+     *
+     * Header: "t=<unix seconds>,v1=<hex>[,v1=<hex>]", v1 = HMAC-SHA256(secret, "<t>.<raw body>").
+     * The timestamp is signed and must be within $toleranceSec of now (replay protection). Any v1 may
+     * match: for 24 hours after you rotate the secret in the dashboard GembaPay signs with the new AND
+     * the previous secret, so either one keeps working while you update your configuration.
+     *
+     * @param string   $rawBody      Raw request body exactly as received (file_get_contents('php://input'))
+     * @param string   $header       Value of the X-GembaPay-Signature-V2 header
+     * @param int      $toleranceSec Allowed clock difference (default 300)
+     * @param int|null $now          Current unix time (for tests); default time()
+     */
+    public function verifyWebhookV2(string $rawBody, string $header, int $toleranceSec = self::SIGNATURE_TOLERANCE_SEC, ?int $now = null): bool
+    {
+        $this->requireSecret();
+        if ($header === '') {
+            return false;
+        }
+        $t = null;
+        $signatures = [];
+        foreach (explode(',', $header) as $part) {
+            $part = trim($part);
+            if (strpos($part, 't=') === 0) {
+                $t = substr($part, 2);
+            } elseif (strpos($part, 'v1=') === 0) {
+                $signatures[] = substr($part, 3);
+            }
+        }
+        if ($t === null || !ctype_digit($t) || (int) $t <= 0 || !$signatures) {
+            return false;
+        }
+        $now = $now ?? time();
+        if (abs($now - (int) $t) > $toleranceSec) {
+            return false;
+        }
+        foreach ($this->webhookSecrets as $secret) {
+            $expected = hash_hmac('sha256', $t . '.' . $rawBody, $secret);
+            foreach ($signatures as $signature) {
+                if (hash_equals($expected, $signature)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Verify the legacy X-GembaPay-Signature header: bare hex HMAC-SHA256 over the raw body, no timestamp,
+     * so NO replay protection. GembaPay still sends it next to V2, for old integrations only.
+     *
+     * @deprecated 1.1.0 Use verifyWebhookV2() or parseWebhook().
+     */
+    public function verifyWebhook(string $payload, string $signature): bool
+    {
+        $this->requireSecret();
+        if ($signature === '') {
+            return false;
+        }
+        foreach ($this->webhookSecrets as $secret) {
+            if (hash_equals(hash_hmac('sha256', $payload, $secret), $signature)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Verify and decode a webhook.
+     *
+     * @param string $rawBody   Raw request body
+     * @param array  $headers   Request headers (any case), e.g. getallheaders(); or ['X-GembaPay-Signature-V2' => …]
+     * @param bool   $requireV2 true (default): only Signature-V2 is accepted. false: fall back to the legacy
+     *                          header when no V2 header is present (not recommended).
+     * @return array The event: { event, eventId, testMode, timestamp, payment?, refund?, dispute?, … }
+     * @throws GembaPayException 401 invalid_signature, 400 invalid_payload
+     */
+    public function parseWebhook(string $rawBody, array $headers, bool $requireV2 = true): array
+    {
+        $h = array_change_key_case($headers, CASE_LOWER);
+        $v2 = self::headerValue($h, 'x-gembapay-signature-v2');
+        $legacy = self::headerValue($h, 'x-gembapay-signature');
+
+        $valid = $v2 !== ''
+            ? $this->verifyWebhookV2($rawBody, $v2)
+            : (!$requireV2 && $this->verifyWebhook($rawBody, $legacy));
+        if (!$valid) {
+            throw new GembaPayException('Invalid webhook signature', 401, 'invalid_signature');
+        }
+
+        $data = json_decode($rawBody, true);
+        if (!is_array($data)) {
+            throw new GembaPayException('Invalid webhook payload', 400, 'invalid_payload');
         }
 
         return $data;
     }
 
+    /**
+     * parseWebhook() for the current PHP request (php://input + $_SERVER headers).
+     */
+    public function parseWebhookFromGlobals(bool $requireV2 = true): array
+    {
+        $raw = (string) file_get_contents('php://input');
+        $headers = [
+            'x-gembapay-signature-v2' => $_SERVER['HTTP_X_GEMBAPAY_SIGNATURE_V2'] ?? '',
+            'x-gembapay-signature' => $_SERVER['HTTP_X_GEMBAPAY_SIGNATURE'] ?? '',
+        ];
+
+        return $this->parseWebhook($raw, $headers, $requireV2);
+    }
+
     // ── Internal ─────────────────────────────────────────
 
-    private function request(string $method, string $path, ?array $body = null): array
+    /**
+     * @param string|string[]|null $secret
+     * @return string[]
+     */
+    private static function normalizeSecrets($secret): array
     {
-        $url = $this->baseUrl . $path;
+        if ($secret === null) {
+            return [];
+        }
+        $list = is_array($secret) ? $secret : [$secret];
+
+        return array_values(array_filter(array_map('strval', $list), static function ($s) {
+            return $s !== '';
+        }));
+    }
+
+    private function requireSecret(): void
+    {
+        if (!$this->webhookSecrets) {
+            throw new GembaPayException('webhookSecret is required for signature verification', null, 'missing_webhook_secret');
+        }
+    }
+
+    private static function headerValue(array $lowerHeaders, string $name): string
+    {
+        if (!isset($lowerHeaders[$name])) {
+            return '';
+        }
+        $v = $lowerHeaders[$name];
+
+        return is_array($v) ? (string) reset($v) : (string) $v;
+    }
+
+    private static function newIdempotencyKey(): string
+    {
+        $b = random_bytes(16);
+        $b[6] = chr((ord($b[6]) & 0x0f) | 0x40);
+        $b[8] = chr((ord($b[8]) & 0x3f) | 0x80);
+
+        return vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split(bin2hex($b), 4));
+    }
+
+    /**
+     * @throws GembaPayException on network errors and HTTP ≥ 400 (message = backend "error",
+     *                           code = backend "code" when present, getResponse() = decoded body)
+     */
+    private function request(string $method, string $path, ?array $body = null, array $extraHeaders = []): array
+    {
+        $headers = [
+            'Authorization: Bearer ' . $this->apiKey,
+            'Accept: application/json',
+            'User-Agent: gembapay-php/' . self::VERSION,
+        ];
+        if ($body !== null) {
+            $headers[] = 'Content-Type: application/json';
+        }
+        foreach ($extraHeaders as $name => $value) {
+            $headers[] = $name . ': ' . $value;
+        }
 
         $ch = curl_init();
         curl_setopt_array($ch, [
-            CURLOPT_URL => $url,
+            CURLOPT_URL => $this->baseUrl . $path,
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_TIMEOUT => $this->timeout,
-            CURLOPT_HTTPHEADER => [
-                'Authorization: Bearer ' . $this->apiKey,
-                'Content-Type: application/json',
-                'User-Agent: gembapay-php/' . self::VERSION,
-            ],
+            CURLOPT_CUSTOMREQUEST => $method,
+            CURLOPT_HTTPHEADER => $headers,
         ]);
-
-        if ($method === 'POST') {
-            curl_setopt($ch, CURLOPT_POST, true);
-            if ($body !== null) {
-                curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($body));
-            }
+        if ($body !== null) {
+            curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($body));
         }
 
         $response = curl_exec($ch);
-        $statusCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $statusCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $error = curl_error($ch);
         curl_close($ch);
 
-        if ($error) {
-            throw new GembaPayException('Network error: ' . $error);
+        if ($response === false || $error !== '') {
+            throw new GembaPayException('Network error: ' . $error, null, 'network_error');
         }
 
-        $data = json_decode($response, true);
-
-        if (json_last_error() !== JSON_ERROR_NONE) {
-            throw new GembaPayException('Invalid response from API', $statusCode);
+        $data = json_decode((string) $response, true);
+        if (!is_array($data)) {
+            throw new GembaPayException("Invalid response from API (HTTP {$statusCode})", $statusCode ?: null, 'invalid_response');
         }
 
         if ($statusCode >= 400) {
-            $message = $data['message'] ?? $data['error'] ?? "HTTP {$statusCode}";
-            throw new GembaPayException($message, $statusCode);
+            // The backend answers errors as { error, code?, message?, details? }.
+            $message = $data['error'] ?? $data['message'] ?? "HTTP {$statusCode}";
+            if (isset($data['message']) && isset($data['error']) && $data['message'] !== $data['error']) {
+                $message .= ': ' . $data['message'];
+            }
+            throw new GembaPayException((string) $message, $statusCode, isset($data['code']) ? (string) $data['code'] : null, $data);
         }
 
         return $data;

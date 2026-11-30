@@ -11,3 +11,6 @@ CLAUDE.md
 claude.md
 progress.md
 PROGRESS.md
+vendor/
+composer.lock
+.phpunit.result.cache

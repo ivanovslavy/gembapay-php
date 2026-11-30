@@ -6,7 +6,7 @@ this repository's **git tags**. To ship a new version:
 1. Make the code change in `src/` (e.g. `src/GembaPay.php`).
 2. Bump the version constant — `src/GembaPay.php`:
    ```php
-   private const VERSION = 'X.Y.Z';
+   public const VERSION = 'X.Y.Z';
    ```
    (`composer.json` intentionally has **no** `version` field — Packagist derives the version
    from the git tag, so the tag is the single source of truth.)
@@ -14,7 +14,9 @@ this repository's **git tags**. To ship a new version:
    ```bash
    php -l src/GembaPay.php
    composer validate --strict
+   composer install && composer test
    ```
+   Add the release to `CHANGELOG.md`.
 4. Commit, tag `vX.Y.Z`, and push:
    ```bash
    git add -A
@@ -27,17 +29,23 @@ this repository's **git tags**. To ship a new version:
 
 ## Webhook signing contract (must not regress)
 
-The GembaPay backend signs each webhook as a **bare HMAC-SHA256 hex string** — **no
-`sha256=` prefix** — computed over the **raw request body**. So `verifyWebhook()` must:
+Source of truth: `/gembapay.com/backend/src/services/webhook.service.js` (`signatureV2`, `generateSignature`).
+
+**Signature-V2 (primary).** Header `X-GembaPay-Signature-V2: t=<unix seconds>,v1=<hex>[,v1=<hex>]`,
+`v1 = HMAC-SHA256(secret, "<t>.<raw body>")`, bare lowercase hex. A second `v1=` (the previous secret) is sent
+for 24 h after a rotation. `verifyWebhookV2()` must:
 
 ```php
-$expected = hash_hmac('sha256', $rawBody, $secret);   // bare hex, no prefix
-return hash_equals($expected, (string) $signature);
+$expected = hash_hmac('sha256', $t . '.' . $rawBody, $secret);   // try every v1, every configured secret
+hash_equals($expected, $v1);                                       // and |now - t| <= 300
 ```
 
-Prefixing `sha256=` (as pre-1.0.1 releases did) makes the SDK reject every genuine webhook.
-Always verify against the **raw body** (`file_get_contents('php://input')`), never a
-re-encoded copy.
+**Legacy.** `X-GembaPay-Signature` = bare hex HMAC-SHA256 over the raw body, **no `sha256=` prefix**
+(prefixing it, as pre-1.0.1 releases did, rejects every genuine webhook). Kept for old integrations only.
+
+Always verify against the **raw body** (`file_get_contents('php://input')`), never a re-encoded copy.
+`tests/fixtures/webhook-v2.json` was signed by the backend's own code — if the backend's signer changes,
+regenerate it from that code and keep `composer test` green.
 
 ## Where this lives
 

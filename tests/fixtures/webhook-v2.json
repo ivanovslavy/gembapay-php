@@ -1,0 +1,10 @@
+{
+  "_comment": "Produced by the GembaPay backend's own signing code (src/services/webhook.service.js: signatureV2 + generateSignature) on 2026-11-30 with test-only secrets. body_base64 holds the exact signed bytes.",
+  "t": 1764489600,
+  "secret_current": "whsec_fixture_current_0123456789abcdef",
+  "secret_previous": "whsec_fixture_previous_fedcba9876543210",
+  "signature_v2_rotation": "t=1764489600,v1=a9845dd088d1c494205725522853360b6c81a65e4ac4d5ee12a4e33c2b03eb38,v1=dcf44734e0eb98edbd1859ef3a178860053a01e42cb66a871fc702a1ac09f4a1",
+  "signature_v2_single": "t=1764489600,v1=a9845dd088d1c494205725522853360b6c81a65e4ac4d5ee12a4e33c2b03eb38",
+  "signature_legacy": "6829dca5ac8eb26dfd77bc27eb8591ad4b31d559b68a1e9ffbe526dc0e450bad",
+  "body_base64": "eyJldmVudCI6InBheW1lbnQuY29tcGxldGVkIiwiZXZlbnRJZCI6ImV2dF9maXh0dXJlXzAwMDEiLCJ0ZXN0TW9kZSI6dHJ1ZSwidGltZXN0YW1wIjoiMjAyNi0xMS0zMFQwODowMDowMC4wMDBaIiwicGF5bWVudCI6eyJvcmRlcklkIjoiV0MtNDItMTc2NDQ4OTYwMCIsImFtb3VudCI6NDkuOSwidXNkQW1vdW50Ijo1NC42LCJjdXJyZW5jeSI6IkVVUiIsImFtb3VudE9yaWdpbmFsIjo0OS45LCJjdXJyZW5jeU9yaWdpbmFsIjoiRVVSIiwiZXhjaGFuZ2VSYXRlIjowLjkxNCwic3RhdHVzIjoiY29tcGxldGVkIiwidHhIYXNoIjoicGlfdGVzdF8xMjMiLCJuZXR3b3JrIjoic3RyaXBlIiwicGF5bWVudFByb3ZpZGVyIjoic3RyaXBlIiwicGF5bWVudE1ldGhvZCI6Imdvb2dsZV9wYXkiLCJjdXN0b21lckFkZHJlc3MiOiLQutC70LjQtdC90YJAZXhhbXBsZS5jb20iLCJub3RlIjoiQ2Fmw6kgXCJxdW90ZWRcIiDinJMg8J+OiSA8L3NjcmlwdD4ifX0="
+}
