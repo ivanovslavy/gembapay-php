@@ -69,6 +69,20 @@ final class RequestTest extends TestCase
         $this->assertSame('gembapay-php/' . GembaPay::VERSION, $e['headers']['user-agent']);
     }
 
+    public function testCreatePaymentWithExpiry(): void
+    {
+        $e = $this->gp()->createPayment('ORDER-2', 10, 'EUR', null, 30)['echo'];
+        $this->assertSame(30, $e['body']['expiresInMinutes']);
+        foreach ([4, 1441] as $bad) {
+            try {
+                $this->gp()->createPayment('ORDER-3', 10, 'EUR', null, $bad);
+                $this->fail('no exception');
+            } catch (GembaPayException $ex) {
+                $this->assertStringContainsString('expiresInMinutes', $ex->getMessage());
+            }
+        }
+    }
+
     public function testErrorCarriesBackendCode(): void
     {
         try {

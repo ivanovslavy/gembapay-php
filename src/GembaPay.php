@@ -18,7 +18,7 @@ namespace GembaPay;
  */
 class GembaPay
 {
-    public const VERSION = '1.1.0';
+    public const VERSION = '1.2.0';
 
     /** Allowed clock difference for a Signature-V2 timestamp (seconds). */
     public const SIGNATURE_TOLERANCE_SEC = 300;
@@ -83,7 +83,7 @@ class GembaPay
      * { success, orderId, paymentUrl, amountUsd, amountOriginal, currencyOriginal, exchangeRate,
      *   allowedMethods, expiresAt }.
      *
-     * Redirect the customer to paymentUrl. The request expires after 24 hours. GembaPay does not send
+     * Redirect the customer to paymentUrl. The request expires at expiresAt (24 hours by default). GembaPay does not send
      * the customer back to your site: after paying they see GembaPay's confirmation page, and your
      * system learns the result from the payment.completed webhook (or getPaymentStatus()).
      *
@@ -92,8 +92,9 @@ class GembaPay
      * @param float|string $amount      Amount in $currency, > 0 and ≤ 1,000,000
      * @param string       $currency    ISO code (default USD)
      * @param string|null  $description Shown on the checkout page (default "Payment for <orderId>")
+     * @param int|null     $expiresInMinutes How long it can be paid: 5 … 1440 minutes (default 24 hours)
      */
-    public function createPayment(string $orderId, $amount, string $currency = 'USD', ?string $description = null): array
+    public function createPayment(string $orderId, $amount, string $currency = 'USD', ?string $description = null, ?int $expiresInMinutes = null): array
     {
         if ($orderId === '') {
             throw new GembaPayException('orderId is required', null, 'missing_param');
@@ -105,6 +106,12 @@ class GembaPay
         ];
         if ($description !== null && $description !== '') {
             $body['description'] = $description;
+        }
+        if ($expiresInMinutes !== null) {
+            if ($expiresInMinutes < 5 || $expiresInMinutes > 1440) {
+                throw new GembaPayException('expiresInMinutes must be between 5 and 1440', null, 'invalid_param');
+            }
+            $body['expiresInMinutes'] = $expiresInMinutes;
         }
 
         return $this->request('POST', '/api/merchant/payment-request', $body);

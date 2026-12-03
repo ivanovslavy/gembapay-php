@@ -3,6 +3,12 @@
 All notable changes to `gembapay/gembapay-php`. Versions follow [semver](https://semver.org); Packagist takes
 the version from the git tag.
 
+## 1.2.0 — 2026-12-04
+
+### Added
+- `createPayment(..., ?int $expiresInMinutes = null)` — how long the payment request can be paid (5 … 1440 minutes;
+  default 24 hours, as before).
+
 ## 1.1.0 — 2026-11-30
 
 Aligned with the GembaPay backend (source of truth: the merchant API and the webhook signer).

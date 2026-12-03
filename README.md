@@ -62,9 +62,9 @@ header('Location: ' . $payment['paymentUrl']);
 exit;
 ```
 
-`POST /api/merchant/payment-request` takes exactly four fields: `orderId` (unique per merchant account,
+`POST /api/merchant/payment-request` takes five fields: `orderId` (unique per merchant account,
 in test and live together — a reused id returns `409`), `amount` (> 0, ≤ 1,000,000), `currency`
-(default `USD`) and `description`. The response (`201`):
+(default `USD`), `description` and `expiresInMinutes` (default 24 hours). The response (`201`):
 
 ```json
 {
@@ -81,7 +81,17 @@ in test and live together — a reused id returns `409`), `amount` (> 0, ≤ 1,0
 ```
 
 `exchangeRate` is units of your currency per 1 USD (`amountUsd = amount / exchangeRate`).
-The payment request expires after 24 hours.
+The payment request can be paid for 24 hours, until `expiresAt`.
+
+#### Payment with a shorter expiry
+
+Pass the fifth argument (whole minutes, 5 … 1440) for tickets, seats or stock that you hold for the customer:
+
+```php
+$payment = $gembapay->createPayment('TICKET-1001', 25.00, 'EUR', '2 tickets', 30);
+
+echo $payment['expiresAt']; // 30 minutes from now — after that it cannot be paid
+```
 
 **After payment the customer is not sent back to your site.** GembaPay shows its own confirmation page.
 Fulfil the order from the `payment.completed` webhook (or by polling `getPaymentStatus()`), not from a
@@ -286,7 +296,7 @@ Test mode also needs Stripe or PayPal connected in the dashboard, otherwise `cre
 
 | Method | Endpoint | Returns |
 |--------|----------|---------|
-| `createPayment($orderId, $amount, $currency = 'USD', $description = null)` | `POST /api/merchant/payment-request` | response incl. `paymentUrl` |
+| `createPayment($orderId, $amount, $currency = 'USD', $description = null, $expiresInMinutes = null)` | `POST /api/merchant/payment-request` | response incl. `paymentUrl` |
 | `getPayment($orderId)` | `GET /api/merchant/payment/:orderId` | `{ success, order }` |
 | `getPaymentStatus($orderId)` | `GET /api/merchant/payment-status/:orderId` | `{ success, orderId, status, … }` |
 | `getStats()` | `GET /api/merchant/stats` | `{ success, stats }` |
