@@ -239,9 +239,12 @@ try {
 }
 ```
 
-Common cases: `401` invalid, disabled or expired key · `403 KYC verification required` (live key before KYC
-is approved) · `400 NO_PAYMENT_METHOD` (connect Stripe or PayPal first — in test mode too) · `409 Order ID
-already exists` · `403 missing_scope` (v1 write without the permission).
+Common cases: `401` invalid, disabled or expired key · `403 kyc_required` (live key before KYC is approved) ·
+`403 monthly_limit_reached` / `403 daily_limit_reached` (Limited mode — no legal representative has verified
+their identity yet: live payments up to €3,000 per calendar month and €100 per calendar day; a payment that
+would exceed a limit is refused, `getResponse()['limits']` shows the limits and what is used) ·
+`400 NO_PAYMENT_METHOD` (connect Stripe or PayPal first — in test mode too) · `409 Order ID already exists` ·
+`403 missing_scope` (v1 write without the permission).
 
 ## Laravel Integration
 

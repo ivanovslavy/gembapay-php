@@ -3,6 +3,15 @@
 All notable changes to `gembapay/gembapay-php`. Versions follow [semver](https://semver.org); Packagist takes
 the version from the git tag.
 
+## 1.2.1 — 2026-12-06
+
+Documentation only — no behaviour change (`getErrorCode()` / `getResponse()` already carry the API's code and body).
+
+### Changed
+- README: the Limited-mode `403` codes `monthly_limit_reached` and `daily_limit_reached` (live payments capped at
+  €3,000 per calendar month and €100 per calendar day until a legal representative verifies their identity), with
+  `limits` in the error body; `kyc_required` named by its code.
+
 ## 1.2.0 — 2026-12-04
 
 ### Added
