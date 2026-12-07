@@ -3,6 +3,17 @@
 All notable changes to `gembapay/gembapay-php`. Versions follow [semver](https://semver.org); Packagist takes
 the version from the git tag.
 
+## 1.2.2 — 2026-12-07
+
+Documentation only — no behaviour change (the version constant in the `User-Agent` follows the release).
+
+### Changed
+- README: the Laravel example looks the price up on the server by `product_id` — amount and currency are never taken
+  from the request.
+- README: the `payment.completed` handler checks the amount, the currency and `testMode` against the stored order
+  before `fulfillOrder()` (a test payment never pays a live order).
+- README: `403 merchant_suspended` (a suspended account — every key is refused) among the common errors.
+
 ## 1.2.1 — 2026-12-06
 
 Documentation only — no behaviour change (`getErrorCode()` / `getResponse()` already carry the API's code and body).

@@ -142,7 +142,15 @@ switch ($event['event']) {
         $p = $event['payment'];
         // $p['orderId'], $p['amountOriginal'], $p['currencyOriginal'], $p['paymentProvider'] (stripe|paypal),
         // $p['paymentMethod'], $p['txHash'], $event['testMode']
-        fulfillOrder($p['orderId']);
+        // Ship only what was paid: compare with YOUR stored order first — amount, currency and mode
+        // ($event['testMode'] true = a test payment, never for a live order).
+        $order = findOrder($p['orderId']);
+        if ($order
+            && ($event['testMode'] ?? null) === $order['is_test']
+            && round((float) $p['amountOriginal'], 2) === round((float) $order['amount'], 2)
+            && $p['currencyOriginal'] === $order['currency']) {
+            fulfillOrder($p['orderId']);
+        }
         break;
     case 'payment.refunded':   // $event['refund'] + $event['payment']['fullyRefunded']
     case 'payment.failed':     // a declined attempt; the customer can still pay until expiry
@@ -243,6 +251,7 @@ Common cases: `401` invalid, disabled or expired key · `403 kyc_required` (live
 `403 monthly_limit_reached` / `403 daily_limit_reached` (Limited mode — no legal representative has verified
 their identity yet: live payments up to €3,000 per calendar month and €100 per calendar day; a payment that
 would exceed a limit is refused, `getResponse()['limits']` shows the limits and what is used) ·
+`403 merchant_suspended` (the account is suspended — every key, test and live, is refused) ·
 `400 NO_PAYMENT_METHOD` (connect Stripe or PayPal first — in test mode too) · `409 Order ID already exists` ·
 `403 missing_scope` (v1 write without the permission).
 
@@ -260,10 +269,19 @@ $this->app->singleton(GembaPay::class, function () {
     return new GembaPay(config('services.gembapay.api_key'), config('services.gembapay.webhook_secret'));
 });
 
-// In your controller
+// In your controller — the price comes from YOUR database, never from the request:
+// the browser sends only what it wants to buy; amount and currency are looked up on the server.
 public function checkout(Request $request, GembaPay $gembapay)
 {
-    $payment = $gembapay->createPayment($request->order_id, $request->amount, $request->currency ?? 'USD');
+    $product = Product::findOrFail($request->input('product_id'));
+    $order = Order::create([
+        'product_id' => $product->id,
+        'amount'     => $product->price,
+        'currency'   => $product->currency,
+        'is_test'    => $gembapay->isTestMode(),
+    ]);
+
+    $payment = $gembapay->createPayment((string) $order->id, $order->amount, $order->currency);
 
     return redirect($payment['paymentUrl']);
 }
