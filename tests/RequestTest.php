@@ -89,6 +89,57 @@ final class RequestTest extends TestCase
         }
     }
 
+    public function testCreatePaymentWithMetadata(): void
+    {
+        $meta = ['source' => 'gembaticket', 'partnerRef' => 'P-7K2M9Q', 'partnerFeePercent' => '5.00', 'partnerFeeAmount' => '2.50', 'eventId' => 'evt-1', 'ticketCount' => 2, 'vip' => true];
+        $e = $this->gp()->createPayment('ORDER-M', 50, 'EUR', 'tickets', null, $meta)['echo'];
+        $this->assertSame($meta, $e['body']['metadata']);
+        // none / empty → no metadata field, as before
+        $this->assertArrayNotHasKey('metadata', $this->gp()->createPayment('ORDER-N', 5)['echo']['body']);
+        $this->assertArrayNotHasKey('metadata', $this->gp()->createPayment('ORDER-N', 5, 'EUR', null, null, [])['echo']['body']);
+    }
+
+    public function testInvalidMetadataIsRefusedBeforeTheRequest(): void
+    {
+        $many = [];
+        for ($i = 0; $i < 21; $i++) {
+            $many['k' . $i] = 'v';
+        }
+        $big = [];
+        for ($i = 0; $i < 10; $i++) {
+            $big['k' . $i] = str_repeat('v', 450);
+        }
+        foreach ([['a', 'b'], ['a' => ['b' => 1]], ['a-b' => '1'], ['orderId' => 'X'], ['a' => NAN], ['a' => str_repeat('x', 501)], ['a' => "line\nbreak"], ['a' => null], $many, $big] as $bad) {
+            try {
+                $this->gp()->createPayment('ORDER-B', 5, 'EUR', null, null, $bad);
+                $this->fail('no exception for ' . json_encode(array_keys($bad)));
+            } catch (GembaPayException $ex) {
+                $this->assertSame('invalid_metadata', $ex->getErrorCode());
+            }
+        }
+        // exactly 500 multi-byte characters is fine
+        $e = $this->gp()->createPayment('ORDER-U', 5, 'EUR', null, null, ['note' => str_repeat('я', 500)])['echo'];
+        $this->assertSame(str_repeat('я', 500), $e['body']['metadata']['note']);
+    }
+
+    public function testPartnerStatement(): void
+    {
+        $st = $this->gp()->getPartnerStatement('2026-12', 'P 7K');
+        $this->assertSame('2026-12', $st['month']);
+        $this->assertSame('P 7K', $st['partnerRef']);
+        $this->assertSame('/api/merchant/partner-statements?month=2026-12&partnerRef=P%207K', $st['echo']['uri']);
+        $pdf = $this->gp()->downloadPartnerStatement('2026-12', null, 'pdf', 'bg');
+        $this->assertSame("%PDF-1.3\n\xE2\x80\xA6\xFF\x00binary", $pdf);
+        foreach ([['2026-13', 'pdf', 'en'], ['2026-12', 'xlsx', 'en'], ['2026-12', 'csv', 'de']] as [$m, $f, $l]) {
+            try {
+                $this->gp()->downloadPartnerStatement($m, null, $f, $l);
+                $this->fail('no exception');
+            } catch (GembaPayException $ex) {
+                $this->assertSame('invalid_param', $ex->getErrorCode());
+            }
+        }
+    }
+
     public function testErrorCarriesBackendCode(): void
     {
         try {

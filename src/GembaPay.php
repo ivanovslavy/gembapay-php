@@ -18,7 +18,7 @@ namespace GembaPay;
  */
 class GembaPay
 {
-    public const VERSION = '1.2.3';
+    public const VERSION = '1.3.0';
 
     /** Allowed clock difference for a Signature-V2 timestamp (seconds). */
     public const SIGNATURE_TOLERANCE_SEC = 300;
@@ -93,8 +93,12 @@ class GembaPay
      * @param string       $currency    ISO code (default EUR since 1.2.3; was USD)
      * @param string|null  $description Shown on the checkout page (default "Payment for <orderId>")
      * @param int|null     $expiresInMinutes How long it can be paid: 5 … 1440 minutes (default 24 hours)
+     * @param array|null   $metadata    Your own key/value data (since 1.3.0), e.g. ['partnerRef' => 'P-7K2M9Q',
+     *                                  'partnerFeeAmount' => '2.50']: ≤ 20 keys (A-Z a-z 0-9 _, 1-40 chars), values
+     *                                  string ≤ 500 chars / int / float / bool (stored as strings). Sent to Stripe and
+     *                                  PayPal, returned by getPayment() and in webhooks as payment.metadata.
      */
-    public function createPayment(string $orderId, $amount, string $currency = 'EUR', ?string $description = null, ?int $expiresInMinutes = null): array
+    public function createPayment(string $orderId, $amount, string $currency = 'EUR', ?string $description = null, ?int $expiresInMinutes = null, ?array $metadata = null): array
     {
         if ($orderId === '') {
             throw new GembaPayException('orderId is required', null, 'missing_param');
@@ -113,8 +117,118 @@ class GembaPay
             }
             $body['expiresInMinutes'] = $expiresInMinutes;
         }
+        if ($metadata !== null && $metadata !== []) {
+            $problem = self::metadataProblem($metadata);
+            if ($problem !== null) {
+                throw new GembaPayException($problem, null, 'invalid_metadata');
+            }
+            $body['metadata'] = (object) $metadata;
+        }
 
         return $this->request('POST', '/api/merchant/payment-request', $body);
+    }
+
+    // ── Partner statements (since 1.3.0) ─────────────────
+
+    /**
+     * Partner statement of one calendar month (UTC): your payments grouped by metadata.partnerRef with the partner
+     * commission (metadata.partnerFeeAmount of card and PayPal payments; crypto counts 0; refunds reverse it). The
+     * API key decides test / live. Returns { month, mode, partnerRef, generatedAt, partners: [{ partnerRef, lines,
+     * totals }], totals }.
+     *
+     * @param string      $month      'YYYY-MM'
+     * @param string|null $partnerRef Only this partner
+     */
+    public function getPartnerStatement(string $month, ?string $partnerRef = null): array
+    {
+        $res = $this->request('GET', '/api/merchant/partner-statements?' . self::statementQuery($month, $partnerRef, null, null));
+        return $res['statement'] ?? $res;
+    }
+
+    /**
+     * The same statement as a file (raw bytes of the CSV or PDF).
+     *
+     * @param string $format 'csv' or 'pdf'
+     * @param string $lang   Labels in the file: 'en', 'bg' or 'es'
+     */
+    public function downloadPartnerStatement(string $month, ?string $partnerRef = null, string $format = 'pdf', string $lang = 'en'): string
+    {
+        if (!in_array($format, ['csv', 'pdf'], true)) {
+            throw new GembaPayException("format must be 'csv' or 'pdf'", null, 'invalid_param');
+        }
+        if (!in_array($lang, ['en', 'bg', 'es'], true)) {
+            throw new GembaPayException("lang must be 'en', 'bg' or 'es'", null, 'invalid_param');
+        }
+        return $this->request('GET', '/api/merchant/partner-statements?' . self::statementQuery($month, $partnerRef, $format, $lang), null, [], true);
+    }
+
+    /** The API's metadata rules, checked before the request (docs/api-reference.md#metadata). */
+    private static function metadataProblem(array $m): ?string
+    {
+        $keys = array_keys($m);
+        if ($keys === range(0, count($m) - 1)) {
+            return 'metadata must be an associative array (key => value), not a list';
+        }
+        if (count($m) > 20) {
+            return 'metadata may have at most 20 keys (got ' . count($m) . ')';
+        }
+        $reserved = ['orderId', 'merchantId', 'merchantEmail', 'feeRate', 'fixedFeeEur', 'feeInEur', 'feeInPaymentCurrency',
+            'paymentCurrency', 'paymentAmount', 'gembapayRefundId', '__proto__', 'constructor', 'prototype'];
+        $out = [];
+        foreach ($m as $k => $v) {
+            $k = (string) $k;
+            if (!preg_match('/^[A-Za-z0-9_]{1,40}$/', $k)) {
+                return 'metadata key "' . substr($k, 0, 60) . '" is invalid: use 1-40 characters A-Z, a-z, 0-9 or _';
+            }
+            if (in_array($k, $reserved, true)) {
+                return 'metadata key "' . $k . '" is reserved by GembaPay';
+            }
+            if (is_bool($v)) {
+                $s = $v ? 'true' : 'false';
+            } elseif (is_int($v) || is_string($v)) {
+                $s = (string) $v;
+            } elseif (is_float($v)) {
+                if (!is_finite($v)) {
+                    return 'metadata value of "' . $k . '" must be a finite number';
+                }
+                $s = (string) $v;
+            } else {
+                return 'metadata value of "' . $k . '" must be a string, a number or a boolean';
+            }
+            $len = preg_match_all('/./su', $s);
+            if ($len === false) {
+                return 'metadata value of "' . $k . '" is not valid UTF-8';
+            }
+            if ($len > 500) {
+                return 'metadata value of "' . $k . '" is longer than 500 characters';
+            }
+            if (preg_match('/[\x00-\x1F\x7F]/', $s)) {
+                return 'metadata value of "' . $k . '" contains control characters';
+            }
+            $out[$k] = $s;
+        }
+        if (strlen((string) json_encode((object) $out, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)) > 4096) {
+            return 'metadata is larger than 4096 bytes';
+        }
+        return null;
+    }
+
+    private static function statementQuery(string $month, ?string $partnerRef, ?string $format, ?string $lang): string
+    {
+        if (!preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $month)) {
+            throw new GembaPayException("month must be 'YYYY-MM'", null, 'invalid_param');
+        }
+        $q = ['month' => $month];
+        if ($partnerRef !== null && $partnerRef !== '') {
+            $q['partnerRef'] = $partnerRef;
+        }
+        if ($format !== null) {
+            $q['format'] = $format;
+        }
+        if ($lang !== null) {
+            $q['lang'] = $lang;
+        }
+        return http_build_query($q, '', '&', PHP_QUERY_RFC3986);
     }
 
     /**
@@ -449,7 +563,10 @@ class GembaPay
      * @throws GembaPayException on network errors and HTTP ≥ 400 (message = backend "error",
      *                           code = backend "code" when present, getResponse() = decoded body)
      */
-    private function request(string $method, string $path, ?array $body = null, array $extraHeaders = []): array
+    /**
+     * @return array|string The decoded JSON answer, or the raw bytes when $raw (CSV / PDF downloads)
+     */
+    private function request(string $method, string $path, ?array $body = null, array $extraHeaders = [], bool $raw = false)
     {
         $headers = [
             'Authorization: Bearer ' . $this->apiKey,
@@ -478,10 +595,15 @@ class GembaPay
         $response = curl_exec($ch);
         $statusCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $error = curl_error($ch);
-        curl_close($ch);
+        if (PHP_VERSION_ID < 80000) {
+            curl_close($ch); // no effect since PHP 8.0, deprecated in 8.5
+        }
 
         if ($response === false || $error !== '') {
             throw new GembaPayException('Network error: ' . $error, null, 'network_error');
+        }
+        if ($raw && $statusCode >= 200 && $statusCode < 400) {
+            return (string) $response;
         }
 
         $data = json_decode((string) $response, true);

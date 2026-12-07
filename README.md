@@ -17,6 +17,8 @@ Accept credit cards (via Stripe, incl. Apple Pay and Google Pay) and PayPal thro
 - **70 currencies** — price in any supported currency
 - **Signed webhooks** — timestamped `X-GembaPay-Signature-V2` with replay protection and secret rotation
 - **Refunds and payment links** — the merchant API v1, with idempotency keys
+- **Metadata and partner statements** — your own data on a payment (e.g. a partner code and commission) and the
+  monthly partner statement as an array, CSV or PDF
 - **Test mode** — `gembapay_test_…` keys use the Stripe and PayPal sandboxes
 - **Zero dependencies** — only the built-in curl and json extensions
 
@@ -62,10 +64,10 @@ header('Location: ' . $payment['paymentUrl']);
 exit;
 ```
 
-`POST /api/merchant/payment-request` takes five fields: `orderId` (unique per merchant account,
+`POST /api/merchant/payment-request` takes six fields: `orderId` (unique per merchant account,
 in test and live together — a reused id returns `409`), `amount` (> 0, ≤ 1,000,000), `currency`
 (default `EUR` since 1.2.3 and on the API since 2026-12-07 — before that `USD`; pass `'USD'` explicitly if you relied on
-it), `description` and `expiresInMinutes` (default 24 hours). The response (`201`):
+it), `description`, `expiresInMinutes` (default 24 hours) and `metadata` (optional, see below). The response (`201`):
 
 ```json
 {
@@ -77,7 +79,8 @@ it), `description` and `expiresInMinutes` (default 24 hours). The response (`201
   "currencyOriginal": "USD",
   "exchangeRate": 1,
   "allowedMethods": ["stripe", "paypal"],
-  "expiresAt": "2026-12-01T08:00:00.000Z"
+  "expiresAt": "2026-12-01T08:00:00.000Z",
+  "metadata": null
 }
 ```
 
@@ -93,6 +96,22 @@ $payment = $gembapay->createPayment('TICKET-1001', 25.00, 'EUR', '2 tickets', 30
 
 echo $payment['expiresAt']; // 30 minutes from now — after that it cannot be paid
 ```
+
+#### Payment with metadata (e.g. a partner / affiliate)
+
+The sixth argument (since 1.3.0) attaches your own data: up to 20 keys (`A–Z a–z 0–9 _`, 1–40 characters), values
+string (≤ 500 characters), int, float or bool — stored as strings. It goes to Stripe (PaymentIntent metadata) and
+PayPal (`custom_id`), comes back from `getPayment()` and in every payment webhook as `payment.metadata`, and is
+never shown to the customer. An invalid array throws `GembaPayException` with code `invalid_metadata` before any
+request.
+
+```php
+$payment = $gembapay->createPayment('TICKET-1002', 50.00, 'EUR', '2 tickets', 30, [
+    'partnerRef' => 'P-7K2M9Q', 'partnerFeePercent' => '5.00', 'partnerFeeAmount' => '2.50', 'ticketCount' => 2,
+]);
+```
+
+`partnerRef` and `partnerFeeAmount` (the partner's commission for the order) feed the partner statements.
 
 **After payment the customer is not sent back to your site.** GembaPay shows its own confirmation page.
 Fulfil the order from the `payment.completed` webhook (or by polling `getPaymentStatus()`), not from a
@@ -233,6 +252,19 @@ $stats = $gembapay->getStats();
 // { success, stats: { totalRevenue, totalTransactions, successRate, recentTransactions } } — last 30 days, USD
 ```
 
+### Partner statements
+
+Your payments of one calendar month (UTC) grouped by `metadata.partnerRef`, with the commission
+(`partnerFeeAmount` of card and PayPal payments; crypto counts 0; refunds reverse it — fully or in proportion). The
+API key decides test / live.
+
+```php
+$st = $gembapay->getPartnerStatement('2026-12', 'P-7K2M9Q');   // ['partners' => [['partnerRef', 'lines', 'totals']], 'totals' => …]
+file_put_contents('partners-2026-12.pdf', $gembapay->downloadPartnerStatement('2026-12', null, 'pdf', 'en'));
+```
+
+Rules: [docs/partner-statements.md](https://github.com/ivanovslavy/gembapay/blob/main/docs/partner-statements.md).
+
 ### Errors
 
 Every API error throws `GembaPay\GembaPayException`:
@@ -318,7 +350,9 @@ Test mode also needs Stripe or PayPal connected in the dashboard, otherwise `cre
 
 | Method | Endpoint | Returns |
 |--------|----------|---------|
-| `createPayment($orderId, $amount, $currency = 'EUR', $description = null, $expiresInMinutes = null)` | `POST /api/merchant/payment-request` | response incl. `paymentUrl` |
+| `createPayment($orderId, $amount, $currency = 'EUR', $description = null, $expiresInMinutes = null, $metadata = null)` | `POST /api/merchant/payment-request` | response incl. `paymentUrl` |
+| `getPartnerStatement($month, $partnerRef = null)` | `GET /api/merchant/partner-statements` | statement |
+| `downloadPartnerStatement($month, $partnerRef = null, $format = 'pdf', $lang = 'en')` | `GET /api/merchant/partner-statements?format=…` | file bytes (string) |
 | `getPayment($orderId)` | `GET /api/merchant/payment/:orderId` | `{ success, order }` |
 | `getPaymentStatus($orderId)` | `GET /api/merchant/payment-status/:orderId` | `{ success, orderId, status, … }` |
 | `getStats()` | `GET /api/merchant/stats` | `{ success, stats }` |

@@ -3,6 +3,19 @@
 All notable changes to `gembapay/gembapay-php`. Versions follow [semver](https://semver.org); Packagist takes
 the version from the git tag.
 
+## 1.3.0 — 2026-12-07
+
+### Added
+- `createPayment(…, $metadata)`: a sixth, optional argument — your own key/value data on the payment request (≤ 20
+  keys, string / int / float / bool values, stored as strings), sent to Stripe and PayPal and returned by
+  `getPayment()` and in webhooks as `payment.metadata`. Checked before the request (`invalid_metadata`). Without it
+  the request is exactly as before.
+- `getPartnerStatement($month, $partnerRef = null)` and `downloadPartnerStatement($month, $partnerRef, $format, $lang)`
+  — the monthly partner statement (`GET /api/merchant/partner-statements`) as an array or as CSV / PDF bytes.
+
+### Fixed
+- No `curl_close()` call on PHP 8+ (it has had no effect since 8.0 and is deprecated in 8.5).
+
 ## 1.2.3 — 2026-12-07
 
 ### Changed

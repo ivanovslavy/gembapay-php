@@ -28,5 +28,15 @@ if ($path === '/api/v1/refunds') {
     echo json_encode(['success' => true, 'refunds' => [['echo' => $echo]]]);
     return;
 }
+if ($path === '/api/merchant/partner-statements') {
+    parse_str((string) parse_url($_SERVER['REQUEST_URI'], PHP_URL_QUERY), $q);
+    if (($q['format'] ?? 'json') === 'pdf') {
+        header('Content-Type: application/pdf');
+        echo "%PDF-1.3\n\xE2\x80\xA6\xFF\x00binary";
+        return;
+    }
+    echo json_encode(['success' => true, 'statement' => ['month' => $q['month'] ?? null, 'partnerRef' => $q['partnerRef'] ?? null, 'partners' => [], 'echo' => $echo]]);
+    return;
+}
 http_response_code($path === '/api/merchant/payment-request' ? 201 : 200);
 echo json_encode(['success' => true, 'echo' => $echo]);
