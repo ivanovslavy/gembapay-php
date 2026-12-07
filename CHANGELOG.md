@@ -3,6 +3,12 @@
 All notable changes to `gembapay/gembapay-php`. Versions follow [semver](https://semver.org); Packagist takes
 the version from the git tag.
 
+## 1.2.3 — 2026-12-07
+
+### Changed
+- `createPayment()`: the default currency is now **EUR** when omitted (was USD) — the same default as the API since
+  2026-12-07. Pass `'USD'` explicitly to keep USD.
+
 ## 1.2.2 — 2026-12-07
 
 Documentation only — no behaviour change (the version constant in the `User-Agent` follows the release).

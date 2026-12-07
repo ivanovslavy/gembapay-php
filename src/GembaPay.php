@@ -18,7 +18,7 @@ namespace GembaPay;
  */
 class GembaPay
 {
-    public const VERSION = '1.2.2';
+    public const VERSION = '1.2.3';
 
     /** Allowed clock difference for a Signature-V2 timestamp (seconds). */
     public const SIGNATURE_TOLERANCE_SEC = 300;
@@ -90,11 +90,11 @@ class GembaPay
      * @param string       $orderId     Your order id — unique per merchant account (409 if it was used before,
      *                                  in test or live)
      * @param float|string $amount      Amount in $currency, > 0 and ≤ 1,000,000
-     * @param string       $currency    ISO code (default USD)
+     * @param string       $currency    ISO code (default EUR since 1.2.3; was USD)
      * @param string|null  $description Shown on the checkout page (default "Payment for <orderId>")
      * @param int|null     $expiresInMinutes How long it can be paid: 5 … 1440 minutes (default 24 hours)
      */
-    public function createPayment(string $orderId, $amount, string $currency = 'USD', ?string $description = null, ?int $expiresInMinutes = null): array
+    public function createPayment(string $orderId, $amount, string $currency = 'EUR', ?string $description = null, ?int $expiresInMinutes = null): array
     {
         if ($orderId === '') {
             throw new GembaPayException('orderId is required', null, 'missing_param');

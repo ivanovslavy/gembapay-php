@@ -64,7 +64,8 @@ exit;
 
 `POST /api/merchant/payment-request` takes five fields: `orderId` (unique per merchant account,
 in test and live together — a reused id returns `409`), `amount` (> 0, ≤ 1,000,000), `currency`
-(default `USD`), `description` and `expiresInMinutes` (default 24 hours). The response (`201`):
+(default `EUR` since 1.2.3 and on the API since 2026-12-07 — before that `USD`; pass `'USD'` explicitly if you relied on
+it), `description` and `expiresInMinutes` (default 24 hours). The response (`201`):
 
 ```json
 {
@@ -317,7 +318,7 @@ Test mode also needs Stripe or PayPal connected in the dashboard, otherwise `cre
 
 | Method | Endpoint | Returns |
 |--------|----------|---------|
-| `createPayment($orderId, $amount, $currency = 'USD', $description = null, $expiresInMinutes = null)` | `POST /api/merchant/payment-request` | response incl. `paymentUrl` |
+| `createPayment($orderId, $amount, $currency = 'EUR', $description = null, $expiresInMinutes = null)` | `POST /api/merchant/payment-request` | response incl. `paymentUrl` |
 | `getPayment($orderId)` | `GET /api/merchant/payment/:orderId` | `{ success, order }` |
 | `getPaymentStatus($orderId)` | `GET /api/merchant/payment-status/:orderId` | `{ success, orderId, status, … }` |
 | `getStats()` | `GET /api/merchant/stats` | `{ success, stats }` |

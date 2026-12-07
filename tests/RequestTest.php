@@ -69,6 +69,12 @@ final class RequestTest extends TestCase
         $this->assertSame('gembapay-php/' . GembaPay::VERSION, $e['headers']['user-agent']);
     }
 
+    public function testCreatePaymentDefaultsToEur(): void
+    {
+        $this->assertSame('EUR', $this->gp()->createPayment('ORDER-4', 7)['echo']['body']['currency']);
+        $this->assertSame('USD', $this->gp()->createPayment('ORDER-5', 7, 'usd')['echo']['body']['currency']);
+    }
+
     public function testCreatePaymentWithExpiry(): void
     {
         $e = $this->gp()->createPayment('ORDER-2', 10, 'EUR', null, 30)['echo'];
