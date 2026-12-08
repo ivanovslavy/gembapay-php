@@ -160,7 +160,7 @@ if (alreadyProcessed($event['eventId'])) {
 switch ($event['event']) {
     case 'payment.completed':
         $p = $event['payment'];
-        // $p['orderId'], $p['amountOriginal'], $p['currencyOriginal'], $p['paymentProvider'] (stripe|paypal),
+        // $p['id'] (GembaPay's payment id), $p['orderId'], $p['amountOriginal'], $p['currencyOriginal'], $p['paymentProvider'] (stripe|paypal),
         // $p['paymentMethod'], $p['txHash'], $event['testMode']
         // Ship only what was paid: compare with YOUR stored order first — amount, currency and mode
         // ($event['testMode'] true = a test payment, never for a live order).
