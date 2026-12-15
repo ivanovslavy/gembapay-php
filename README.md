@@ -2,7 +2,7 @@
 
 **Unified payment gateway for cards and PayPal.**
 
-Accept credit cards (via Stripe, incl. Apple Pay and Google Pay) and PayPal through a single API. Funds settle directly into the merchant's own connected account — GembaPay never holds your money.
+Accept credit cards (via Stripe, incl. Apple Pay and Google Pay), Revolut Pay and PayPal through a single API. Funds settle directly into the merchant's own connected account — GembaPay never holds your money.
 
 [![Packagist](https://img.shields.io/packagist/v/gembapay/gembapay-php)](https://packagist.org/packages/gembapay/gembapay-php)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
@@ -12,7 +12,7 @@ Accept credit cards (via Stripe, incl. Apple Pay and Google Pay) and PayPal thro
 
 ## Features
 
-- **One API, two payment methods** — Stripe (cards, Apple Pay, Google Pay, Link) and PayPal
+- **One API, two payment methods** — Stripe (cards, Apple Pay, Google Pay, Link, Revolut Pay) and PayPal
 - **Direct settlement** — payments go straight into your own Stripe or PayPal account
 - **70 currencies** — price in any supported currency
 - **Signed webhooks** — timestamped `X-GembaPay-Signature-V2` with replay protection and secret rotation
@@ -127,7 +127,7 @@ echo $status['status'];   // pending | completed | expired | refunded
 $order = $gembapay->getPayment('ORDER-456');
 // { success, order: { orderId, status, amountOriginal, currencyOriginal, customerEmail, …,
 //   payment: { txHash, status, paymentMethod, confirmedAt } } }
-echo $order['order']['payment']['paymentMethod'] ?? ''; // card | apple_pay | google_pay | link | null (PayPal)
+echo $order['order']['payment']['paymentMethod'] ?? ''; // card | apple_pay | google_pay | link | revolut_pay | null (PayPal)
 ```
 
 ### Webhooks
@@ -391,7 +391,7 @@ Test mode also needs Stripe or PayPal connected in the dashboard, otherwise `cre
 
 | Method | Fee |
 |--------|-----|
-| Stripe (Cards, Apple Pay, Google Pay) | 1% + €0.20 + Stripe fees |
+| Stripe (Cards, Apple Pay, Google Pay, Revolut Pay) | 1% + €0.20 + Stripe fees |
 | PayPal (Balance, Bank, Pay Later) | 1% + €0.20 + PayPal fees |
 
 ## Requirements
