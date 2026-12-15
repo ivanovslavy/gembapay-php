@@ -252,6 +252,21 @@ $stats = $gembapay->getStats();
 // { success, stats: { totalRevenue, totalTransactions, successRate, recentTransactions } } — last 30 days, USD
 ```
 
+### Splits (crypto, test networks only — since 1.4.0)
+
+```php
+// 1. the recipient proves its address once (a gas-free signature in its own wallet)
+$link = $gembapay->createPayoutChallenge('Partner A');
+echo $link['signUrl']; // send it to the recipient
+
+// 2. then split crypto payments with it (bps = basis points: 600 = 6 %)
+$gembapay->createPayment('ORDER-7', 20, 'EUR', null, null, null, [['address' => '0x4f85…3635', 'bps' => 600]]);
+```
+
+GembaPay protocol V2 runs on the test networks only (Sepolia, BSC testnet, Amoy) — use a test key. Platforms that collect
+the signature in their own UI: `getPayoutTemplate()` + `registerPayoutAddress(…)`. Also `listPayoutAddresses()`,
+`revokePayoutAddress($id)`.
+
 ### Partner statements
 
 Your payments of one calendar month (UTC) grouped by `metadata.partnerRef`, with the commission

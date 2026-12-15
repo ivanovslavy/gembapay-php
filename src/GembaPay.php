@@ -18,7 +18,7 @@ namespace GembaPay;
  */
 class GembaPay
 {
-    public const VERSION = '1.3.0';
+    public const VERSION = '1.4.0';
 
     /** Allowed clock difference for a Signature-V2 timestamp (seconds). */
     public const SIGNATURE_TOLERANCE_SEC = 300;
@@ -97,8 +97,12 @@ class GembaPay
      *                                  'partnerFeeAmount' => '2.50']: ≤ 20 keys (A-Z a-z 0-9 _, 1-40 chars), values
      *                                  string ≤ 500 chars / int / float / bool (stored as strings). Sent to Stripe and
      *                                  PayPal, returned by getPayment() and in webhooks as payment.metadata.
+     * @param array|null   $splits      Crypto only, since 1.4.0: [['address' => '0x…', 'bps' => 600], …] — split the
+     *                                  payment by share (basis points, fee + shares ≤ 100 %). Every recipient other
+     *                                  than your own linked wallet must have proven its address (createPayoutChallenge /
+     *                                  registerPayoutAddress). GembaPay protocol V2 runs on the TEST networks only.
      */
-    public function createPayment(string $orderId, $amount, string $currency = 'EUR', ?string $description = null, ?int $expiresInMinutes = null, ?array $metadata = null): array
+    public function createPayment(string $orderId, $amount, string $currency = 'EUR', ?string $description = null, ?int $expiresInMinutes = null, ?array $metadata = null, ?array $splits = null): array
     {
         if ($orderId === '') {
             throw new GembaPayException('orderId is required', null, 'missing_param');
@@ -124,8 +128,101 @@ class GembaPay
             }
             $body['metadata'] = (object) $metadata;
         }
+        if ($splits !== null && $splits !== []) {
+            $problem = self::splitsProblem($splits);
+            if ($problem !== null) {
+                throw new GembaPayException($problem, null, 'invalid_splits');
+            }
+            $body['splits'] = array_values($splits);
+        }
 
         return $this->request('POST', '/api/merchant/payment-request', $body);
+    }
+
+    /** The API's split rules, checked before the request (docs/api-reference.md#splits-and-payout-addresses-crypto-test-networks). */
+    private static function splitsProblem(array $list): ?string
+    {
+        if (array_values($list) !== $list) {
+            return 'splits must be a list of [address, bps]';
+        }
+        if (count($list) > 20) {
+            return 'at most 20 split recipients';
+        }
+        $seen = [];
+        $sum = 0;
+        foreach ($list as $i => $x) {
+            if (!is_array($x) || !isset($x['address'], $x['bps'])) {
+                return "splits[$i]: ['address' => …, 'bps' => …] expected";
+            }
+            if (!is_string($x['address']) || !preg_match('/^0x[0-9a-fA-F]{40}$/', $x['address']) || preg_match('/^0x0{40}$/i', $x['address'])) {
+                return "splits[$i].address is not a valid address";
+            }
+            $k = strtolower($x['address']);
+            if (isset($seen[$k])) {
+                return "splits[$i].address appears twice";
+            }
+            $seen[$k] = true;
+            if (!is_int($x['bps']) || $x['bps'] < 1 || $x['bps'] > 10000) {
+                return "splits[$i].bps must be a whole number from 1 to 10000";
+            }
+            $sum += $x['bps'];
+        }
+
+        return $sum > 10000 ? 'splits exceed 100 % of the amount' : null;
+    }
+
+    // ── Payout addresses of split recipients (since 1.4.0, crypto, test networks) ──
+
+    /** A single-use sign link (7 days) for one recipient: send them signUrl; they connect their wallet and sign. */
+    public function createPayoutChallenge(?string $label = null, ?string $expectedAddress = null, ?string $idempotencyKey = null): array
+    {
+        $body = [];
+        if ($label !== null && $label !== '') {
+            $body['label'] = $label;
+        }
+        if ($expectedAddress !== null && $expectedAddress !== '') {
+            $body['expectedAddress'] = $expectedAddress;
+        }
+
+        return $this->request('POST', '/api/v1/payout-addresses/challenges', $body === [] ? null : $body, ['Idempotency-Key' => $idempotencyKey ?? self::newIdempotencyKey()]);
+    }
+
+    /** What a recipient signs for a portable proof (one signature usable with every merchant — for platforms). */
+    public function getPayoutTemplate(): array
+    {
+        return $this->request('GET', '/api/v1/payout-addresses/portable-template');
+    }
+
+    /** Register a recipient's portable signature (issuedAt = unix seconds, at most a year old). */
+    public function registerPayoutAddress(string $address, int $chainId, int $issuedAt, string $signature, ?string $label = null, ?string $idempotencyKey = null): array
+    {
+        if ($address === '' || $signature === '') {
+            throw new GembaPayException('address and signature are required', null, 'missing_param');
+        }
+        $body = ['address' => $address, 'chainId' => $chainId, 'issuedAt' => $issuedAt, 'signature' => $signature];
+        if ($label !== null && $label !== '') {
+            $body['label'] = $label;
+        }
+
+        return $this->request('POST', '/api/v1/payout-addresses', $body, ['Idempotency-Key' => $idempotencyKey ?? self::newIdempotencyKey()]);
+    }
+
+    /** Proven recipient addresses (active; $includeRevoked for all). */
+    public function listPayoutAddresses(bool $includeRevoked = false): array
+    {
+        $res = $this->request('GET', '/api/v1/payout-addresses' . ($includeRevoked ? '?includeRevoked=true' : ''));
+
+        return $res['data'] ?? $res;
+    }
+
+    /** Revoke a proof: splits to that address are refused from now on, also for requests already created. */
+    public function revokePayoutAddress(string $id): array
+    {
+        if ($id === '') {
+            throw new GembaPayException('id is required', null, 'missing_param');
+        }
+
+        return $this->request('DELETE', '/api/v1/payout-addresses/' . rawurlencode($id));
     }
 
     // ── Partner statements (since 1.3.0) ─────────────────

@@ -159,6 +159,39 @@ final class RequestTest extends TestCase
         $this->assertSame('/api/merchant/stats', $this->gp()->getStats()['echo']['uri']);
     }
 
+    public function testCreatePaymentWithSplits(): void
+    {
+        $a = '0x' . str_repeat('1', 40);
+        $b = '0x' . str_repeat('2', 40);
+        $split = [['address' => $a, 'bps' => 500], ['address' => $b, 'bps' => 250]];
+        $e = $this->gp()->createPayment('ORDER-S', 5, 'EUR', null, null, null, $split)['echo'];
+        $this->assertSame($split, $e['body']['splits']);
+        $this->assertArrayNotHasKey('splits', $this->gp()->createPayment('ORDER-S', 5, 'EUR', null, null, null, [])['echo']['body']);
+        foreach ([[['address' => $a, 'bps' => 6000], ['address' => $b, 'bps' => 4001]], [['address' => $a, 'bps' => 1], ['address' => strtoupper('0x') === '0X' ? '0x' . strtoupper(str_repeat('1', 40)) : $a, 'bps' => 1]], [['address' => '0x12', 'bps' => 1]], [['address' => $a, 'bps' => 0]], ['x' => ['address' => $a, 'bps' => 1]]] as $bad) {
+            try {
+                $this->gp()->createPayment('ORDER-S', 5, 'EUR', null, null, null, $bad);
+                $this->fail('no exception for ' . json_encode($bad));
+            } catch (GembaPayException $ex) {
+                $this->assertSame('invalid_splits', $ex->getErrorCode());
+            }
+        }
+    }
+
+    public function testPayoutAddresses(): void
+    {
+        $c = $this->gp()->createPayoutChallenge('Partner A')['echo'];
+        $this->assertSame('/api/v1/payout-addresses/challenges', $c['uri']);
+        $this->assertSame(['label' => 'Partner A'], $c['body']);
+        $this->assertMatchesRegularExpression('/^[A-Za-z0-9_\-:.]{8,255}$/', $c['headers']['idempotency-key']);
+        $this->assertSame('/api/v1/payout-addresses/portable-template', $this->gp()->getPayoutTemplate()['echo']['uri']);
+        $r = $this->gp()->registerPayoutAddress('0x' . str_repeat('1', 40), 11155111, 1797000000, '0xab', null, 'k-12345678')['echo'];
+        $this->assertSame(['address' => '0x' . str_repeat('1', 40), 'chainId' => 11155111, 'issuedAt' => 1797000000, 'signature' => '0xab'], $r['body']);
+        $this->assertSame('k-12345678', $r['headers']['idempotency-key']);
+        $this->assertSame('/api/v1/payout-addresses?includeRevoked=true', $this->gp()->listPayoutAddresses(true)['echo']['uri']);
+        $d = $this->gp()->revokePayoutAddress('a/b')['echo'];
+        $this->assertSame(['DELETE', '/api/v1/payout-addresses/a%2Fb'], [$d['method'], $d['uri']]);
+    }
+
     public function testCreateRefundSendsIdempotencyKeyAndDecimalString(): void
     {
         $r = $this->gp()->createRefund('ORDER-1', 10.5, 'Damaged', 'wc-1-1-10.50');

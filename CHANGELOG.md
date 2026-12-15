@@ -3,6 +3,15 @@
 All notable changes to `gembapay/gembapay-php`. Versions follow [semver](https://semver.org); Packagist takes
 the version from the git tag.
 
+## 1.4.0 — 2026-12-15
+
+### Added (crypto, GembaPay protocol V2 — **test networks only**: Sepolia, BSC testnet, Amoy)
+- `createPayment(…, $splits)`: a seventh, optional argument — split a crypto payment between recipients by share
+  (`[['address' => '0x…', 'bps' => 600]]`, fee + shares ≤ 100 %). Checked before the request (`invalid_splits`).
+- Payout addresses (a split pays only addresses whose holder proved them with a gas-free signature):
+  `createPayoutChallenge()` (single-use sign link), `getPayoutTemplate()` + `registerPayoutAddress()` (portable
+  signature collected in your own UI, usable with every merchant), `listPayoutAddresses()`, `revokePayoutAddress()`.
+
 ## 1.3.0 — 2026-12-07
 
 ### Added
