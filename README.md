@@ -127,7 +127,7 @@ echo $status['status'];   // pending | completed | expired | refunded
 $order = $gembapay->getPayment('ORDER-456');
 // { success, order: { orderId, status, amountOriginal, currencyOriginal, customerEmail, …,
 //   payment: { txHash, status, paymentMethod, confirmedAt } } }
-echo $order['order']['payment']['paymentMethod'] ?? ''; // card | apple_pay | google_pay | link | revolut_pay | null (PayPal)
+echo $order['order']['payment']['paymentMethod'] ?? ''; // card | apple_pay | google_pay | link | revolut_pay | card_present (Tap to Pay) | null (PayPal)
 ```
 
 ### Webhooks
@@ -151,7 +151,7 @@ try {
 }
 
 // At-least-once delivery: GembaPay retries (after 2 s and 4 s, then hourly for 72 h) until you answer 2xx.
-// Use eventId to skip duplicates.
+// Use eventId to skip duplicates (unique per event, for every event type).
 if (alreadyProcessed($event['eventId'])) {
     http_response_code(200);
     exit;
