@@ -126,8 +126,9 @@ echo $status['status'];   // pending | completed | expired | refunded
 
 $order = $gembapay->getPayment('ORDER-456');
 // { success, order: { orderId, status, amountOriginal, currencyOriginal, customerEmail, …,
-//   payment: { txHash, status, paymentMethod, confirmedAt } } }
+//   payment: { txHash, status, paymentMethod, network, provider, confirmedAt } } }
 echo $order['order']['payment']['paymentMethod'] ?? ''; // card | apple_pay | google_pay | link | revolut_pay | card_present (Tap to Pay) | null (PayPal)
+echo $order['order']['payment']['provider'] ?? '';      // stripe | paypal | crypto | gembapayeuro — card vs. crypto from here, not from order.network
 ```
 
 ### Webhooks

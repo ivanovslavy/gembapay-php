@@ -18,7 +18,7 @@ namespace GembaPay;
  */
 class GembaPay
 {
-    public const VERSION = '1.4.0';
+    public const VERSION = '1.4.1';
 
     /** Allowed clock difference for a Signature-V2 timestamp (seconds). */
     public const SIGNATURE_TOLERANCE_SEC = 300;
@@ -332,7 +332,10 @@ class GembaPay
      * One of YOUR orders (scoped to your account):
      * { success, order: { orderId, status, amountUsd, amountOriginal, currency, currencyOriginal, description,
      *   customerEmail, metadata, network, paymentMode, merchantAddress, isTestMode, createdAt, completedAt,
-     *   expiresAt, payment: { txHash, blockNumber, status, paymentMethod, confirmedAt } | null } }
+     *   expiresAt, payment: { txHash, blockNumber, status, paymentMethod, network, provider, confirmedAt } | null } }
+     * payment.provider ('stripe' | 'paypal' | 'crypto' | 'gembapayeuro') and payment.network ('stripe', 'paypal' or the
+     * chain) describe the payment itself (since API 2026-12-17) — decide card vs. crypto from payment.provider, never from
+     * the order-level `network` (the payment request's network; an API request without one defaults to a chain).
      */
     public function getPayment(string $orderId): array
     {

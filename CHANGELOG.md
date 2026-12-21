@@ -3,6 +3,13 @@
 All notable changes to `gembapay/gembapay-php`. Versions follow [semver](https://semver.org); Packagist takes
 the version from the git tag.
 
+## 1.4.1 — 2026-12-21
+
+### Changed (docs; no change in the client code)
+- `getPayment()`: documents `payment.provider` (`stripe` | `paypal` | `crypto` | `gembapayeuro`) and `payment.network`
+  (`stripe`, `paypal` or the chain), returned by the API since 2026-12-17. They describe the payment itself; the
+  order-level `network` is the payment request's network, so decide card vs. crypto from `payment.provider`.
+
 ## 1.4.0 — 2026-12-15
 
 ### Added (crypto, GembaPay protocol V2 — **test networks only**: Sepolia, BSC testnet, Amoy)
