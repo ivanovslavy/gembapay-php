@@ -3,6 +3,12 @@
 All notable changes to `gembapay/gembapay-php`. Versions follow [semver](https://semver.org); Packagist takes
 the version from the git tag.
 
+## 1.4.2 — 2026-12-22
+
+### Changed (docs; no change in the client code)
+- `payment.paymentMethod` can be `bancontact`, `eps` or `blik` — offered on the Stripe checkout for one-off payments since
+  22.12.2026 (Bancontact and EPS in EUR, BLIK in PLN).
+
 ## 1.4.1 — 2026-12-21
 
 ### Changed (docs; no change in the client code)
