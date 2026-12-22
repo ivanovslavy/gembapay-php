@@ -425,4 +425,4 @@ composer test
 
 ## License
 
-[MIT](LICENSE) © GEMBA EOOD
+[MIT](LICENSE) © GEMBA LTD

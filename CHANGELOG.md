@@ -3,6 +3,12 @@
 All notable changes to `gembapay/gembapay-php`. Versions follow [semver](https://semver.org); Packagist takes
 the version from the git tag.
 
+## 1.4.3 — 2026-12-22
+
+### Changed (metadata; no change in the client code)
+- Author / copyright: **GEMBA LTD** — the company's name in Latin script as entered in the Bulgarian Trade Register
+  (03.12.2026). Same company, same EIK 208656371.
+
 ## 1.4.2 — 2026-12-22
 
 ### Changed (docs; no change in the client code)
