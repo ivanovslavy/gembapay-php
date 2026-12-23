@@ -128,7 +128,7 @@ $order = $gembapay->getPayment('ORDER-456');
 // { success, order: { orderId, status, amountOriginal, currencyOriginal, customerEmail, …,
 //   payment: { txHash, status, paymentMethod, network, provider, confirmedAt } } }
 echo $order['order']['payment']['paymentMethod'] ?? ''; // card | apple_pay | google_pay | link | revolut_pay | bancontact | eps | blik | card_present (Tap to Pay) | null (PayPal)
-echo $order['order']['payment']['provider'] ?? '';      // stripe | paypal | crypto | gembapayeuro — card vs. crypto from here, not from order.network
+echo $order['order']['payment']['provider'] ?? '';      // stripe | paypal — card vs. PayPal from here, not from order.network (a legacy field)
 ```
 
 ### Webhooks
@@ -253,25 +253,10 @@ $stats = $gembapay->getStats();
 // { success, stats: { totalRevenue, totalTransactions, successRate, recentTransactions } } — last 30 days, USD
 ```
 
-### Splits (crypto, test networks only — since 1.4.0)
-
-```php
-// 1. the recipient proves its address once (a gas-free signature in its own wallet)
-$link = $gembapay->createPayoutChallenge('Partner A');
-echo $link['signUrl']; // send it to the recipient
-
-// 2. then split crypto payments with it (bps = basis points: 600 = 6 %)
-$gembapay->createPayment('ORDER-7', 20, 'EUR', null, null, null, [['address' => '0x4f85…3635', 'bps' => 600]]);
-```
-
-GembaPay protocol V2 runs on the test networks only (Sepolia, BSC testnet, Amoy) — use a test key. Platforms that collect
-the signature in their own UI: `getPayoutTemplate()` + `registerPayoutAddress(…)`. Also `listPayoutAddresses()`,
-`revokePayoutAddress($id)`.
-
 ### Partner statements
 
 Your payments of one calendar month (UTC) grouped by `metadata.partnerRef`, with the commission
-(`partnerFeeAmount` of card and PayPal payments; crypto counts 0; refunds reverse it — fully or in proportion). The
+(`partnerFeeAmount` of card and PayPal payments; refunds reverse it — fully or in proportion). The
 API key decides test / live.
 
 ```php
@@ -394,6 +379,9 @@ Test mode also needs Stripe or PayPal connected in the dashboard, otherwise `cre
 |--------|-----|
 | Stripe (Cards, Apple Pay, Google Pay, Revolut Pay, Bancontact, EPS, BLIK) | 1% + €0.20 + Stripe fees |
 | PayPal (Balance, Bank, Pay Later) | 1% + €0.20 + PayPal fees |
+| Subscriptions (Stripe or PayPal) | 1% per billing cycle, no fixed part + Stripe / PayPal fees |
+
+One-off payments: 1% + €0.20. Subscriptions: 1% of each billing cycle, with no fixed part.
 
 ## Requirements
 

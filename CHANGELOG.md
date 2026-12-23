@@ -3,6 +3,13 @@
 All notable changes to `gembapay/gembapay-php`. Versions follow [semver](https://semver.org); Packagist takes
 the version from the git tag.
 
+## 1.4.4 — 2026-12-23
+
+### Changed (docs only; no change in the client code)
+- Fees: one-off payments 1% + €0.20; **subscriptions (Stripe or PayPal) 1% per billing cycle, no fixed part**.
+- Documentation for features that are not offered to merchants has been removed from the README, this changelog and
+  the PHPDoc comments. The client's methods and behaviour are unchanged.
+
 ## 1.4.3 — 2026-12-22
 
 ### Changed (metadata; no change in the client code)
@@ -18,18 +25,14 @@ the version from the git tag.
 ## 1.4.1 — 2026-12-21
 
 ### Changed (docs; no change in the client code)
-- `getPayment()`: documents `payment.provider` (`stripe` | `paypal` | `crypto` | `gembapayeuro`) and `payment.network`
-  (`stripe`, `paypal` or the chain), returned by the API since 2026-12-17. They describe the payment itself; the
-  order-level `network` is the payment request's network, so decide card vs. crypto from `payment.provider`.
+- `getPayment()`: documents `payment.provider` (`stripe` | `paypal`) and `payment.network` (`stripe` | `paypal`),
+  returned by the API since 2026-12-17. They describe the payment itself; the order-level `network` is a legacy field,
+  so decide card vs. PayPal from `payment.provider`.
 
 ## 1.4.0 — 2026-12-15
 
-### Added (crypto, GembaPay protocol V2 — **test networks only**: Sepolia, BSC testnet, Amoy)
-- `createPayment(…, $splits)`: a seventh, optional argument — split a crypto payment between recipients by share
-  (`[['address' => '0x…', 'bps' => 600]]`, fee + shares ≤ 100 %). Checked before the request (`invalid_splits`).
-- Payout addresses (a split pays only addresses whose holder proved them with a gas-free signature):
-  `createPayoutChallenge()` (single-use sign link), `getPayoutTemplate()` + `registerPayoutAddress()` (portable
-  signature collected in your own UI, usable with every merchant), `listPayoutAddresses()`, `revokePayoutAddress()`.
+### Added
+- Methods for a feature that is not offered to merchants (their documentation was removed in 1.4.4).
 
 ## 1.3.0 — 2026-12-07
 

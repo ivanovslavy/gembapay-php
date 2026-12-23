@@ -18,7 +18,7 @@ namespace GembaPay;
  */
 class GembaPay
 {
-    public const VERSION = '1.4.3';
+    public const VERSION = '1.4.4';
 
     /** Allowed clock difference for a Signature-V2 timestamp (seconds). */
     public const SIGNATURE_TOLERANCE_SEC = 300;
@@ -97,10 +97,8 @@ class GembaPay
      *                                  'partnerFeeAmount' => '2.50']: ≤ 20 keys (A-Z a-z 0-9 _, 1-40 chars), values
      *                                  string ≤ 500 chars / int / float / bool (stored as strings). Sent to Stripe and
      *                                  PayPal, returned by getPayment() and in webhooks as payment.metadata.
-     * @param array|null   $splits      Crypto only, since 1.4.0: [['address' => '0x…', 'bps' => 600], …] — split the
-     *                                  payment by share (basis points, fee + shares ≤ 100 %). Every recipient other
-     *                                  than your own linked wallet must have proven its address (createPayoutChallenge /
-     *                                  registerPayoutAddress). GembaPay protocol V2 runs on the TEST networks only.
+     * @param array|null   $splits      Not offered to merchants; kept for compatibility. Card and PayPal payments
+     *                                  ignore it.
      */
     public function createPayment(string $orderId, $amount, string $currency = 'EUR', ?string $description = null, ?int $expiresInMinutes = null, ?array $metadata = null, ?array $splits = null): array
     {
@@ -139,7 +137,7 @@ class GembaPay
         return $this->request('POST', '/api/merchant/payment-request', $body);
     }
 
-    /** The API's split rules, checked before the request (docs/api-reference.md#splits-and-payout-addresses-crypto-test-networks). */
+    /** Validation for the $splits argument (not offered to merchants; kept for compatibility). */
     private static function splitsProblem(array $list): ?string
     {
         if (array_values($list) !== $list) {
@@ -171,9 +169,9 @@ class GembaPay
         return $sum > 10000 ? 'splits exceed 100 % of the amount' : null;
     }
 
-    // ── Payout addresses of split recipients (since 1.4.0, crypto, test networks) ──
+    // ── Recipient addresses (since 1.4.0) — not offered to merchants; kept for compatibility ──
 
-    /** A single-use sign link (7 days) for one recipient: send them signUrl; they connect their wallet and sign. */
+    /** A single-use link (7 days) for one recipient (not offered to merchants; kept for compatibility). */
     public function createPayoutChallenge(?string $label = null, ?string $expectedAddress = null, ?string $idempotencyKey = null): array
     {
         $body = [];
@@ -187,13 +185,13 @@ class GembaPay
         return $this->request('POST', '/api/v1/payout-addresses/challenges', $body === [] ? null : $body, ['Idempotency-Key' => $idempotencyKey ?? self::newIdempotencyKey()]);
     }
 
-    /** What a recipient signs for a portable proof (one signature usable with every merchant — for platforms). */
+    /** Template for registerPayoutAddress() (not offered to merchants; kept for compatibility). */
     public function getPayoutTemplate(): array
     {
         return $this->request('GET', '/api/v1/payout-addresses/portable-template');
     }
 
-    /** Register a recipient's portable signature (issuedAt = unix seconds, at most a year old). */
+    /** Register a recipient address (not offered to merchants; kept for compatibility). */
     public function registerPayoutAddress(string $address, int $chainId, int $issuedAt, string $signature, ?string $label = null, ?string $idempotencyKey = null): array
     {
         if ($address === '' || $signature === '') {
@@ -215,7 +213,7 @@ class GembaPay
         return $res['data'] ?? $res;
     }
 
-    /** Revoke a proof: splits to that address are refused from now on, also for requests already created. */
+    /** Revoke a recipient address (not offered to merchants; kept for compatibility). */
     public function revokePayoutAddress(string $id): array
     {
         if ($id === '') {
@@ -229,7 +227,7 @@ class GembaPay
 
     /**
      * Partner statement of one calendar month (UTC): your payments grouped by metadata.partnerRef with the partner
-     * commission (metadata.partnerFeeAmount of card and PayPal payments; crypto counts 0; refunds reverse it). The
+     * commission (metadata.partnerFeeAmount of card and PayPal payments; refunds reverse it). The
      * API key decides test / live. Returns { month, mode, partnerRef, generatedAt, partners: [{ partnerRef, lines,
      * totals }], totals }.
      *
@@ -333,9 +331,9 @@ class GembaPay
      * { success, order: { orderId, status, amountUsd, amountOriginal, currency, currencyOriginal, description,
      *   customerEmail, metadata, network, paymentMode, merchantAddress, isTestMode, createdAt, completedAt,
      *   expiresAt, payment: { txHash, blockNumber, status, paymentMethod, network, provider, confirmedAt } | null } }
-     * payment.provider ('stripe' | 'paypal' | 'crypto' | 'gembapayeuro') and payment.network ('stripe', 'paypal' or the
-     * chain) describe the payment itself (since API 2026-12-17) — decide card vs. crypto from payment.provider, never from
-     * the order-level `network` (the payment request's network; an API request without one defaults to a chain).
+     * payment.provider ('stripe' | 'paypal') and payment.network ('stripe' | 'paypal') describe the payment itself (since
+     * API 2026-12-17) — decide card vs. PayPal from payment.provider, never from the order-level `network` (a legacy field
+     * that holds a fixed placeholder for card and PayPal orders).
      */
     public function getPayment(string $orderId): array
     {
