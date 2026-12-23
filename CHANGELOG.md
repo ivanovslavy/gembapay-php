@@ -3,6 +3,13 @@
 All notable changes to `gembapay/gembapay-php`. Versions follow [semver](https://semver.org); Packagist takes
 the version from the git tag.
 
+## 1.4.5 — 2026-12-23
+
+### Changed (metadata and PHPDoc; no change in the client code)
+- Composer keywords: `fiat-payments` removed (the package already lists `card-payments` and `paypal`).
+- The payout-address methods carry `@deprecated — not offered to merchants` in their PHPDoc. Signatures and behaviour
+  are unchanged.
+
 ## 1.4.4 — 2026-12-23
 
 ### Changed (docs only; no change in the client code)

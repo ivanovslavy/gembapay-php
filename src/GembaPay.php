@@ -18,7 +18,7 @@ namespace GembaPay;
  */
 class GembaPay
 {
-    public const VERSION = '1.4.4';
+    public const VERSION = '1.4.5';
 
     /** Allowed clock difference for a Signature-V2 timestamp (seconds). */
     public const SIGNATURE_TOLERANCE_SEC = 300;
@@ -171,7 +171,11 @@ class GembaPay
 
     // ── Recipient addresses (since 1.4.0) — not offered to merchants; kept for compatibility ──
 
-    /** A single-use link (7 days) for one recipient (not offered to merchants; kept for compatibility). */
+    /**
+     * A single-use link (7 days) for one recipient (not offered to merchants; kept for compatibility).
+     *
+     * @deprecated — not offered to merchants
+     */
     public function createPayoutChallenge(?string $label = null, ?string $expectedAddress = null, ?string $idempotencyKey = null): array
     {
         $body = [];
@@ -185,13 +189,21 @@ class GembaPay
         return $this->request('POST', '/api/v1/payout-addresses/challenges', $body === [] ? null : $body, ['Idempotency-Key' => $idempotencyKey ?? self::newIdempotencyKey()]);
     }
 
-    /** Template for registerPayoutAddress() (not offered to merchants; kept for compatibility). */
+    /**
+     * Template for registerPayoutAddress() (not offered to merchants; kept for compatibility).
+     *
+     * @deprecated — not offered to merchants
+     */
     public function getPayoutTemplate(): array
     {
         return $this->request('GET', '/api/v1/payout-addresses/portable-template');
     }
 
-    /** Register a recipient address (not offered to merchants; kept for compatibility). */
+    /**
+     * Register a recipient address (not offered to merchants; kept for compatibility).
+     *
+     * @deprecated — not offered to merchants
+     */
     public function registerPayoutAddress(string $address, int $chainId, int $issuedAt, string $signature, ?string $label = null, ?string $idempotencyKey = null): array
     {
         if ($address === '' || $signature === '') {
@@ -205,7 +217,11 @@ class GembaPay
         return $this->request('POST', '/api/v1/payout-addresses', $body, ['Idempotency-Key' => $idempotencyKey ?? self::newIdempotencyKey()]);
     }
 
-    /** Proven recipient addresses (active; $includeRevoked for all). */
+    /**
+     * Proven recipient addresses (active; $includeRevoked for all).
+     *
+     * @deprecated — not offered to merchants
+     */
     public function listPayoutAddresses(bool $includeRevoked = false): array
     {
         $res = $this->request('GET', '/api/v1/payout-addresses' . ($includeRevoked ? '?includeRevoked=true' : ''));
@@ -213,7 +229,11 @@ class GembaPay
         return $res['data'] ?? $res;
     }
 
-    /** Revoke a recipient address (not offered to merchants; kept for compatibility). */
+    /**
+     * Revoke a recipient address (not offered to merchants; kept for compatibility).
+     *
+     * @deprecated — not offered to merchants
+     */
     public function revokePayoutAddress(string $id): array
     {
         if ($id === '') {
