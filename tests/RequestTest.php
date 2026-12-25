@@ -227,4 +227,14 @@ final class RequestTest extends TestCase
             $this->assertSame('not_available_with_api_key', $e->getErrorCode());
         }
     }
+
+    public function testHeaderInjectionRefused(): void
+    {
+        try {
+            $this->gp()->createRefund('ORDER-1', null, '', "key-12345678\r\nX-Evil: 1");
+            $this->fail('CR/LF in Idempotency-Key accepted');
+        } catch (GembaPayException $e) {
+            $this->assertSame('invalid_param', $e->getErrorCode());
+        }
+    }
 }

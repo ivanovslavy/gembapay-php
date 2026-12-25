@@ -18,7 +18,7 @@ namespace GembaPay;
  */
 class GembaPay
 {
-    public const VERSION = '1.4.5';
+    public const VERSION = '1.4.6';
 
     /** Allowed clock difference for a Signature-V2 timestamp (seconds). */
     public const SIGNATURE_TOLERANCE_SEC = 300;
@@ -59,9 +59,23 @@ class GembaPay
 
         $this->apiKey = $apiKey;
         $this->webhookSecrets = self::normalizeSecrets($webhookSecret);
-        $this->baseUrl = rtrim($baseUrl ?? self::BASE_URL, '/');
+        $this->baseUrl = self::checkBaseUrl($baseUrl ?? self::BASE_URL);
         $this->timeout = $timeout;
         $this->isTestMode = strpos($apiKey, 'gembapay_test_') === 0;
+    }
+
+    /**
+     * var_dump() / print_r() of the client never show the API key or the webhook secrets (since 1.4.6).
+     */
+    public function __debugInfo(): array
+    {
+        return [
+            'apiKey' => substr($this->apiKey, 0, 14) . '…(hidden)',
+            'webhookSecrets' => count($this->webhookSecrets) . ' (hidden)',
+            'baseUrl' => $this->baseUrl,
+            'timeout' => $this->timeout,
+            'isTestMode' => $this->isTestMode,
+        ];
     }
 
     /** True for a gembapay_test_… key (Stripe/PayPal sandbox, nothing is charged). */
@@ -620,6 +634,64 @@ class GembaPay
     }
 
     /**
+     * Verify, de-duplicate and handle a webhook; returns the HTTP status to answer GembaPay with (since 1.4.6).
+     *
+     *   200 — handled, or $seen($eventId, $event) returned true (already processed: $handler is not called)
+     *   401 — bad or missing signature;  400 — not JSON;  500 — $handler threw or no webhook secret (GembaPay retries)
+     *
+     * A webhook copied within the 5-minute signature window, or delivered twice, is handled once when $seen answers
+     * true for an eventId you have processed. Store the eventId in $handler once the event is processed.
+     *
+     * @param callable      $handler function (array $event): void
+     * @param callable|null $seen    function (string $eventId, array $event): bool
+     */
+    public function processWebhook(string $rawBody, array $headers, callable $handler, ?callable $seen = null, bool $requireV2 = true): int
+    {
+        try {
+            $event = $this->parseWebhook($rawBody, $headers, $requireV2);
+        } catch (GembaPayException $e) {
+            $code = $e->getErrorCode();
+
+            return $code === 'invalid_payload' ? 400 : ($code === 'invalid_signature' ? 401 : 500);
+        }
+        try {
+            $eventId = isset($event['eventId']) && is_string($event['eventId']) ? $event['eventId'] : '';
+            if ($seen !== null && $eventId !== '' && $seen($eventId, $event)) {
+                return 200;
+            }
+            $handler($event);
+        } catch (\Throwable $e) {
+            return 500;
+        }
+
+        return 200;
+    }
+
+    /**
+     * processWebhook() for the current PHP request: reads php://input and the headers, sets the HTTP status and
+     * answers {"received":true} (since 1.4.6). Returns the status.
+     *
+     * @param callable      $handler function (array $event): void
+     * @param callable|null $seen    function (string $eventId, array $event): bool
+     */
+    public function handleWebhook(callable $handler, ?callable $seen = null, bool $requireV2 = true): int
+    {
+        $raw = (string) file_get_contents('php://input');
+        $headers = [
+            'x-gembapay-signature-v2' => $_SERVER['HTTP_X_GEMBAPAY_SIGNATURE_V2'] ?? '',
+            'x-gembapay-signature' => $_SERVER['HTTP_X_GEMBAPAY_SIGNATURE'] ?? '',
+        ];
+        $status = $this->processWebhook($raw, $headers, $handler, $seen, $requireV2);
+        if (!headers_sent()) {
+            http_response_code($status);
+            header('Content-Type: application/json');
+        }
+        echo json_encode($status === 200 ? ['received' => true] : ['error' => $status === 500 ? 'Webhook processing failed' : 'Invalid webhook']);
+
+        return $status;
+    }
+
+    /**
      * parseWebhook() for the current PHP request (php://input + $_SERVER headers).
      */
     public function parseWebhookFromGlobals(bool $requireV2 = true): array
@@ -649,6 +721,25 @@ class GembaPay
         return array_values(array_filter(array_map('strval', $list), static function ($s) {
             return $s !== '';
         }));
+    }
+
+    /**
+     * The API key is sent as a Bearer token: only https:// (http:// for localhost, e.g. tests) is accepted (since 1.4.6).
+     */
+    private static function checkBaseUrl(string $baseUrl): string
+    {
+        $scheme = strtolower((string) parse_url($baseUrl, PHP_URL_SCHEME));
+        $host = strtolower(trim((string) parse_url($baseUrl, PHP_URL_HOST), '[]'));
+        if ($host === '' || !($scheme === 'https' || ($scheme === 'http' && self::isLocalHost($host)))) {
+            throw new GembaPayException('baseUrl must start with https:// (http:// only for localhost)', null, 'invalid_base_url');
+        }
+
+        return rtrim($baseUrl, '/');
+    }
+
+    private static function isLocalHost(string $host): bool
+    {
+        return in_array($host, ['localhost', '127.0.0.1', '::1'], true);
     }
 
     private function requireSecret(): void
@@ -695,6 +786,12 @@ class GembaPay
             $headers[] = 'Content-Type: application/json';
         }
         foreach ($extraHeaders as $name => $value) {
+            // No header injection through a value the caller passes in (e.g. an Idempotency-Key) — since 1.4.6.
+            $name = (string) $name;
+            $value = (string) $value;
+            if (!preg_match('/^[A-Za-z0-9!#$%&\'*+.^_`|~-]+$/', $name) || preg_match('/[\r\n\0]/', $value)) {
+                throw new GembaPayException('Invalid header ' . preg_replace('/[^A-Za-z0-9-]/', '?', $name) . ': line breaks are not allowed', null, 'invalid_param');
+            }
             $headers[] = $name . ': ' . $value;
         }
 
@@ -705,6 +802,9 @@ class GembaPay
             CURLOPT_TIMEOUT => $this->timeout,
             CURLOPT_CUSTOMREQUEST => $method,
             CURLOPT_HTTPHEADER => $headers,
+            // https only (http for localhost); redirects are not followed.
+            CURLOPT_PROTOCOLS => self::isLocalHost(strtolower(trim((string) parse_url($this->baseUrl, PHP_URL_HOST), '[]')))
+                ? (CURLPROTO_HTTPS | CURLPROTO_HTTP) : CURLPROTO_HTTPS,
         ]);
         if ($body !== null) {
             curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($body));

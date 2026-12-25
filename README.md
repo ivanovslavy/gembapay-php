@@ -186,6 +186,16 @@ http_response_code(200);
 echo json_encode(['received' => true]);
 ```
 
+Or let the SDK do the answering (since 1.4.6): `handleWebhook()` verifies the signature, skips an event your `$seen`
+callback reports as already processed, calls your handler and sends 200 / 400 / 401 / 500:
+
+```php
+$gembapay->handleWebhook(
+    function (array $event) { /* … as above … */ markProcessed($event['eventId']); },
+    function (string $eventId) { return alreadyProcessed($eventId); }
+);
+```
+
 `payment.completed` is always on. The other events (`payment.refunded`, `payment.failed`,
 `payment.expired`, `dispute.created`, `dispute.closed`, `subscription.*`) are switched on per event in
 the dashboard (Webhooks). Test samples from the dashboard's "Send test" button carry `"test": true`.

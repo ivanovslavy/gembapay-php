@@ -125,4 +125,90 @@ final class WebhookTest extends TestCase
         $this->expectException(GembaPayException::class);
         $this->client(null)->verifyWebhookV2($this->body, $this->f['signature_v2_single']);
     }
+
+    private function v2Header(string $secret): string
+    {
+        $t = time();
+
+        return 't=' . $t . ',v1=' . hash_hmac('sha256', $t . '.' . $this->body, $secret);
+    }
+
+    public function testProcessWebhookCallsHandler(): void
+    {
+        $gp = $this->client($this->f['secret_current']);
+        $got = null;
+        $status = $gp->processWebhook($this->body, ['X-GembaPay-Signature-V2' => $this->v2Header($this->f['secret_current'])], function (array $e) use (&$got) {
+            $got = $e;
+        });
+        $this->assertSame(200, $status);
+        $this->assertSame('evt_fixture_0001', $got['eventId']);
+    }
+
+    public function testProcessWebhookSkipsSeenEvent(): void
+    {
+        $gp = $this->client($this->f['secret_current']);
+        $called = false;
+        $asked = null;
+        $status = $gp->processWebhook(
+            $this->body,
+            ['X-GembaPay-Signature-V2' => $this->v2Header($this->f['secret_current'])],
+            function () use (&$called) {
+                $called = true;
+            },
+            function (string $id) use (&$asked) {
+                $asked = $id;
+                return true;
+            }
+        );
+        $this->assertSame(200, $status);
+        $this->assertFalse($called);
+        $this->assertSame('evt_fixture_0001', $asked);
+    }
+
+    public function testProcessWebhookStatuses(): void
+    {
+        $gp = $this->client($this->f['secret_current']);
+        $seenAsked = false;
+        $seen = function () use (&$seenAsked) {
+            $seenAsked = true;
+            return true;
+        };
+        $this->assertSame(401, $gp->processWebhook($this->body, ['X-GembaPay-Signature-V2' => $this->v2Header('whsec_wrong')], function () {
+        }, $seen));
+        $this->assertFalse($seenAsked, 'seen() must not be asked for a forged webhook');
+        $this->assertSame(500, $gp->processWebhook($this->body, ['X-GembaPay-Signature-V2' => $this->v2Header($this->f['secret_current'])], function () {
+            throw new \RuntimeException('db down');
+        }));
+        $this->assertSame(500, $this->client(null)->processWebhook($this->body, ['X-GembaPay-Signature-V2' => $this->v2Header('whsec_x')], function () {
+        }), 'no webhook secret configured');
+        $this->assertSame(401, $gp->processWebhook($this->body, [], function () {
+        }), 'no signature header');
+    }
+
+    public function testDebugInfoHidesSecrets(): void
+    {
+        $gp = new GembaPay('gembapay_live_SECRETKEY0123456789', 'whsec_SECRETWEBHOOK');
+        $out = print_r($gp, true) . var_export($gp->__debugInfo(), true);
+        ob_start();
+        var_dump($gp);
+        $out .= (string) ob_get_clean();
+        $this->assertStringNotContainsString('SECRETKEY', $out);
+        $this->assertStringNotContainsString('SECRETWEBHOOK', $out);
+    }
+
+    public function testBaseUrlMustBeHttps(): void
+    {
+        foreach (['http://api.example.com', 'ftp://api.example.com', 'api.example.com', 'file:///etc/passwd'] as $url) {
+            try {
+                new GembaPay('gembapay_test_x', null, $url);
+                $this->fail('accepted ' . $url);
+            } catch (GembaPayException $e) {
+                $this->assertSame('invalid_base_url', $e->getErrorCode());
+            }
+        }
+        new GembaPay('gembapay_test_x', null, 'https://api.example.com/');
+        new GembaPay('gembapay_test_x', null, 'http://localhost:8080');
+        new GembaPay('gembapay_test_x', null, 'http://[::1]:8080');
+        $this->addToAssertionCount(1);
+    }
 }

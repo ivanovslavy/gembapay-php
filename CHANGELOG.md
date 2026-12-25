@@ -3,6 +3,24 @@
 All notable changes to `gembapay/gembapay-php`. Versions follow [semver](https://semver.org); Packagist takes
 the version from the git tag.
 
+## 1.4.6 — 2026-12-25
+
+### Security (from the 25.12.2026 audit; existing methods keep their signatures)
+- The Composer package no longer ships `tests/` (incl. the test HTTP server `tests/server/router.php`),
+  `phpunit.xml.dist` or `RELEASING.md` — `.gitattributes` `export-ignore`.
+- `baseUrl` must be `https://` (`http://` only for `localhost` / `127.0.0.1` / `::1`); anything else throws
+  `GembaPayException` with code `invalid_base_url`. cURL is limited to HTTPS (`CURLOPT_PROTOCOLS`), because the API key
+  is sent as a Bearer token.
+- Extra request headers (e.g. the `Idempotency-Key` you pass to `createRefund()` / `createPaymentLink()`) with a line
+  break are refused (`invalid_param`) — no header injection.
+- `var_dump()` / `print_r()` of the client no longer show the API key or the webhook secrets (`__debugInfo()`).
+
+### Added
+- `processWebhook($rawBody, $headers, $handler, $seen = null)` and `handleWebhook($handler, $seen = null)` (current
+  request): verify the signature, skip an event for which `$seen($eventId, $event)` returns `true` (already processed —
+  a webhook replayed within the 5-minute window or delivered twice is handled once), call `$handler`, and return the HTTP
+  status to answer (200 / 400 / 401 / 500). `handleWebhook()` also sends it.
+
 ## 1.4.5 — 2026-12-23
 
 ### Changed (metadata and PHPDoc; no change in the client code)
