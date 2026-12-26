@@ -18,7 +18,7 @@ namespace GembaPay;
  */
 class GembaPay
 {
-    public const VERSION = '1.4.6';
+    public const VERSION = '1.4.7';
 
     /** Allowed clock difference for a Signature-V2 timestamp (seconds). */
     public const SIGNATURE_TOLERANCE_SEC = 300;
@@ -46,9 +46,18 @@ class GembaPay
      *                                            more than one secret (e.g. [new, old] while you rotate).
      * @param string|null          $baseUrl       Custom base URL (default https://api.gembapay.com)
      * @param int                  $timeout       Request timeout in seconds (default 30)
+     *
+     * The key and the secret are marked #[\SensitiveParameter] (since 1.4.7): on PHP 8.2+ they never appear in a stack
+     * trace or a log of one. On PHP 7.4 – 8.1 the attribute lines are comments (no effect, no error).
      */
-    public function __construct(string $apiKey, $webhookSecret = null, ?string $baseUrl = null, int $timeout = 30)
-    {
+    public function __construct(
+        #[\SensitiveParameter]
+        string $apiKey,
+        #[\SensitiveParameter]
+        $webhookSecret = null,
+        ?string $baseUrl = null,
+        int $timeout = 30
+    ) {
         if ($apiKey === '') {
             throw new GembaPayException('API key is required. Create one in the merchant dashboard (API Keys).', null, 'missing_api_key');
         }
@@ -414,23 +423,34 @@ class GembaPay
      * The API key needs the "refunds:write" permission (dashboard → API Keys → Permissions).
      *
      * @param string            $orderId        Your order id
-     * @param float|string|null $amount         In the payment currency, at most 2 decimals; null = everything left
+     * @param float|string|null $amount         In the currency the payment was CHARGED in, at most 2 decimals; null =
+     *                                          everything left
      * @param string|null       $reason
      * @param string|null       $idempotencyKey Pass the SAME key when you retry after a timeout so the refund
      *                                          cannot happen twice (8–255 chars: A-Z a-z 0-9 _ - : .).
      *                                          Default: a new random key.
+     * @param string|null       $currency       (since 1.4.7) ISO code of the charge currency the amount is in. The API
+     *                                          refuses any other currency (400 currency_mismatch, response
+     *                                          chargeCurrency) — e.g. PayPal charges a RON order in EUR. null = the
+     *                                          charge currency (as before).
      * @return array The refund { id, orderId, amount, currency, status, reason, source, provider,
-     *               providerRefundId, failureReason, testMode, createdAt }
+     *               providerRefundId, failureCode, failureReason, providerFailureCode, testMode, createdAt }
      */
-    public function createRefund(string $orderId, $amount = null, ?string $reason = null, ?string $idempotencyKey = null): array
+    public function createRefund(string $orderId, $amount = null, ?string $reason = null, ?string $idempotencyKey = null, ?string $currency = null): array
     {
         if ($orderId === '') {
             throw new GembaPayException('orderId is required', null, 'missing_param');
+        }
+        if ($currency !== null && !preg_match('/^[A-Za-z]{3}$/', $currency)) {
+            throw new GembaPayException('currency must be a 3-letter ISO 4217 code', null, 'invalid_param');
         }
         $body = ['orderId' => $orderId];
         if ($amount !== null && $amount !== '') {
             // The backend wants a plain decimal with at most 2 decimals ("10", "10.5", "10.50").
             $body['amount'] = is_string($amount) ? trim($amount) : number_format((float) $amount, 2, '.', '');
+        }
+        if ($currency !== null) {
+            $body['currency'] = strtoupper($currency);
         }
         if ($reason !== null && $reason !== '') {
             $body['reason'] = $reason;
@@ -795,6 +815,17 @@ class GembaPay
             $headers[] = $name . ': ' . $value;
         }
 
+        // A body that cannot be JSON (e.g. invalid UTF-8 in a description) used to go out EMPTY and come back as an unclear
+        // 400; it is refused here (since 1.4.7). JSON_THROW_ON_ERROR exists since PHP 7.3.
+        $payload = null;
+        if ($body !== null) {
+            try {
+                $payload = json_encode($body, JSON_THROW_ON_ERROR);
+            } catch (\JsonException $e) {
+                throw new GembaPayException('The request could not be encoded as JSON (' . $e->getMessage() . ') — check the text fields for invalid UTF-8', null, 'invalid_param', null, $e);
+            }
+        }
+
         $ch = curl_init();
         curl_setopt_array($ch, [
             CURLOPT_URL => $this->baseUrl . $path,
@@ -806,8 +837,8 @@ class GembaPay
             CURLOPT_PROTOCOLS => self::isLocalHost(strtolower(trim((string) parse_url($this->baseUrl, PHP_URL_HOST), '[]')))
                 ? (CURLPROTO_HTTPS | CURLPROTO_HTTP) : CURLPROTO_HTTPS,
         ]);
-        if ($body !== null) {
-            curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($body));
+        if ($payload !== null) {
+            curl_setopt($ch, CURLOPT_POSTFIELDS, $payload);
         }
 
         $response = curl_exec($ch);

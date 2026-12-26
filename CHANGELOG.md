@@ -3,6 +3,24 @@
 All notable changes to `gembapay/gembapay-php`. Versions follow [semver](https://semver.org); Packagist takes
 the version from the git tag.
 
+## 1.4.7 — 2026-12-26
+
+### Added (from the 26.12.2026 audit; existing calls keep working unchanged)
+- `createRefund(…, $currency = null)` — a fifth, optional argument: the currency the amount is in. Refunds are made in
+  the currency the customer was **charged** in (PayPal charges a currency it does not take, e.g. RON, in EUR); the API
+  refuses another currency with `400 currency_mismatch` (`getResponse()['chargeCurrency']`). Without it the behaviour is
+  unchanged (the charge currency). A malformed code throws `invalid_param` before any request.
+- Docs: the 14 webhook events incl. `payment.refund_failed` (new) and `subscription.cancel_scheduled`; refund objects
+  carry `failureCode` / `providerFailureCode`; the provider (`provider_*`) and refund-currency error codes.
+
+### Security / robustness
+- The API key and the webhook secret are marked `#[\SensitiveParameter]`: on PHP 8.2+ they never appear in a stack
+  trace. On PHP 7.4 – 8.1 the attribute lines are comments (PHP 7.4 support is kept and tested).
+- The request body is encoded with `JSON_THROW_ON_ERROR`: invalid UTF-8 in a text field throws `GembaPayException`
+  (`invalid_param`, the `JsonException` as previous) instead of sending an empty body that came back as an unclear 400.
+- `composer.json` `support.source` / `support.issues` point to this repository (`ivanovslavy/gembapay-php`).
+- README: the `$seen` example is atomic (`INSERT … ON CONFLICT DO NOTHING` / `INSERT IGNORE`).
+
 ## 1.4.6 — 2026-12-25
 
 ### Security (from the 25.12.2026 audit; existing methods keep their signatures)

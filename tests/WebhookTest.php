@@ -196,6 +196,41 @@ final class WebhookTest extends TestCase
         $this->assertStringNotContainsString('SECRETWEBHOOK', $out);
     }
 
+    // 1.4.7 (audit 26.12.2026 A26-133): the key and the secret never appear in a stack trace (PHP 8.2+ #[\SensitiveParameter]).
+    public function testKeyAndSecretAreRedactedInStackTraces(): void
+    {
+        if (PHP_VERSION_ID < 80200) {
+            $this->markTestSkipped('#[\\SensitiveParameter] needs PHP 8.2 (a comment on 7.4 – 8.1)');
+        }
+        $prev = ini_set('zend.exception_ignore_args', '0');
+        try {
+            // dummy values, built at runtime (not credentials): only their markers are looked for in the trace
+            new GembaPay('gembapay_test_' . 'marker' . 'KEY', 'whsec_' . 'marker' . 'SECRET', 'http://evil.example.com');
+            $this->fail('no exception');
+        } catch (\GembaPay\GembaPayException $e) {
+            $frame = null;
+            foreach ($e->getTrace() as $f) {
+                if (($f['function'] ?? '') === '__construct' && ($f['class'] ?? '') === GembaPay::class) {
+                    $frame = $f;
+                }
+            }
+            $this->assertNotNull($frame, 'constructor frame');
+            $this->assertInstanceOf(\SensitiveParameterValue::class, $frame['args'][0]);
+            $this->assertInstanceOf(\SensitiveParameterValue::class, $frame['args'][1]);
+            $this->assertStringNotContainsString('markerKEY', $e->getTraceAsString());
+            $this->assertStringNotContainsString('markerSECRET', $e->getTraceAsString());
+        } finally {
+            ini_set('zend.exception_ignore_args', (string) $prev);
+        }
+    }
+
+    public function testComposerSupportLinksPointToThisRepository(): void
+    {
+        $c = json_decode((string) file_get_contents(__DIR__ . '/../composer.json'), true);
+        $this->assertSame('https://github.com/ivanovslavy/gembapay-php', $c['support']['source']);
+        $this->assertSame('https://github.com/ivanovslavy/gembapay-php/issues', $c['support']['issues']);
+    }
+
     public function testBaseUrlMustBeHttps(): void
     {
         foreach (['http://api.example.com', 'ftp://api.example.com', 'api.example.com', 'file:///etc/passwd'] as $url) {
