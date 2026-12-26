@@ -35,7 +35,7 @@ use GembaPay\GembaPay;
 
 $gembapay = new GembaPay(
     'gembapay_test_your_key',   // test key for development, gembapay_live_… in production
-    'whsec_your_webhook_secret' // Dashboard → Payment Settings → Webhook Settings
+    'whsec_your_webhook_secret' // Dashboard → Webhooks → Endpoint and secret (shown once)
 );
 
 $payment = $gembapay->createPayment('ORDER-123', 100.00, 'EUR', 'Order #123');
@@ -66,7 +66,8 @@ exit;
 
 `POST /api/merchant/payment-request` takes six fields: `orderId` (unique per merchant account,
 in test and live together — a reused id returns `409`), `amount` (> 0, at most 1,000,000 EUR or its equivalent —
-above it `400 AMOUNT_TOO_LARGE`), `currency`
+above it `400 AMOUNT_TOO_LARGE`; at most the decimals of its currency — 2 for most, none for whole-unit currencies such
+as JPY and for HUF/TWD when PayPal may charge it; more → `400 too_many_decimals`, since 2026-12-26), `currency`
 (default `EUR` since 1.2.3 and on the API since 2026-12-07 — before that `USD`; pass `'USD'` explicitly if you relied on
 it), `description`, `expiresInMinutes` (default 24 hours) and `metadata` (optional, see below). The response (`201`):
 
@@ -74,6 +75,7 @@ it), `description`, `expiresInMinutes` (default 24 hours) and `metadata` (option
 {
   "success": true,
   "orderId": "ORDER-456",
+  "shortRef": "GP-7K2M9QXA",
   "paymentUrl": "https://payment.gembapay.com/checkout/…",
   "amountUsd": "49.99",
   "amountOriginal": 49.99,
@@ -87,6 +89,10 @@ it), `description`, `expiresInMinutes` (default 24 hours) and `metadata` (option
 
 `exchangeRate` is units of your currency per 1 USD (`amountUsd = amount / exchangeRate`).
 The payment request can be paid for 24 hours, until `expiresAt`.
+`shortRef` (since 2026-12-27) is the short payment reference the customer sees on the hosted checkout receipt and can quote
+to you (`GP-` + 8 characters, no look-alike characters); it is in your dashboard transactions (searchable), in
+`getPayment()` (`order.shortRef`) and in the payment webhooks (`payment.shortRef`, `null` when the payment has no
+payment request). Keep `orderId` as the id of the order.
 
 #### Payment with a shorter expiry
 
@@ -126,7 +132,7 @@ $status = $gembapay->getPaymentStatus('ORDER-456');
 echo $status['status'];   // pending | completed | expired | refunded
 
 $order = $gembapay->getPayment('ORDER-456');
-// { success, order: { orderId, status, amountOriginal, currencyOriginal, customerEmail, …,
+// { success, order: { orderId, shortRef, status, amountOriginal, currencyOriginal, customerEmail, …,
 //   payment: { txHash, status, paymentMethod, network, provider, confirmedAt } } }
 echo $order['order']['payment']['paymentMethod'] ?? ''; // card | apple_pay | google_pay | link | revolut_pay | bancontact | eps | blik | card_present (Tap to Pay) | null (PayPal)
 echo $order['order']['payment']['provider'] ?? '';      // stripe | paypal — card vs. PayPal from here, not from order.network (a legacy field)
@@ -164,7 +170,7 @@ if (alreadyProcessed($event['eventId'])) {
 switch ($event['event']) {
     case 'payment.completed':
         $p = $event['payment'];
-        // $p['id'] (GembaPay's payment id), $p['orderId'], $p['amountOriginal'], $p['currencyOriginal'], $p['paymentProvider'] (stripe|paypal),
+        // $p['id'] (GembaPay's payment id), $p['orderId'], $p['shortRef'] (GP-…, or null), $p['amountOriginal'], $p['currencyOriginal'], $p['paymentProvider'] (stripe|paypal),
         // $p['paymentMethod'], $p['txHash'], $event['testMode']
         // Ship only what was paid: compare with YOUR stored order first — amount, currency and mode
         // ($event['testMode'] true = a test payment, never for a live order).
@@ -218,7 +224,8 @@ $gembapay->handleWebhook(
 
 `payment.completed` is always on. The other 13 events (`payment.refunded`, `payment.refund_failed`, `payment.failed`,
 `payment.expired`, `dispute.created`, `dispute.closed` and seven `subscription.*` events incl.
-`subscription.cancel_scheduled`) are switched on per event in the dashboard (Webhooks). Test samples from the
+`subscription.cancel_scheduled`) are switched on per event in the dashboard (Webhooks — the same page holds the
+endpoint, the secret, test sends and the delivery log). Test samples from the
 dashboard's "Send test" button carry `"test": true`.
 
 **Secret rotation.** After you rotate the secret in the dashboard, GembaPay signs every webhook with the
@@ -324,7 +331,8 @@ would exceed a limit is refused, `getResponse()['limits']` shows the limits and 
 `403 merchant_suspended` (the account is suspended — every key, test and live, is refused) ·
 `400 NO_PAYMENT_METHOD` (connect Stripe or PayPal first — in test mode too) · `409 Order ID already exists` ·
 `403 missing_scope` (v1 write without the permission) · `400 AMOUNT_TOO_LARGE` (more than 1,000,000 EUR or its
-equivalent) · `503 read_only_failover` (GembaPay is briefly on its standby server — retry after `Retry-After` seconds).
+equivalent) · `400 too_many_decimals` (more decimals than the currency allows) · `400 currency_retired` (a currency the
+euro has replaced) · `503 read_only_failover` (GembaPay is briefly on its standby server — retry after `Retry-After` seconds).
 
 A payment provider's own status and text never reach you: a provider problem is `502 provider_auth_error`,
 `provider_not_configured`, `provider_unavailable` or `provider_error`, or `400 provider_declined` (with
