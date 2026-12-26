@@ -228,6 +228,51 @@ final class RequestTest extends TestCase
         }
     }
 
+    // 1.4.7 (audit 26.12.2026 A26-11): refunds are made in the CHARGE currency; the currency is sent and checked by the API.
+    public function testCreateRefundSendsTheCurrency(): void
+    {
+        $e = $this->gp()->createRefund('ORDER-1', '5.00', null, 'refund-key-1', 'eur')['echo'];
+        $this->assertSame(['orderId' => 'ORDER-1', 'amount' => '5.00', 'currency' => 'EUR'], $e['body']);
+        $none = $this->gp()->createRefund('ORDER-1', 2)['echo'];
+        $this->assertSame(['orderId' => 'ORDER-1', 'amount' => '2.00'], $none['body'], 'no currency → no field (the charge currency, as before)');
+    }
+
+    public function testMalformedRefundCurrencyNeverLeavesTheClient(): void
+    {
+        try {
+            $this->gp()->createRefund('ORDER-1', 1, null, null, 'EURO');
+            $this->fail('EURO accepted');
+        } catch (GembaPayException $e) {
+            $this->assertSame('invalid_param', $e->getErrorCode());
+            $this->assertNull($e->getStatusCode(), 'refused before any request');
+        }
+    }
+
+    public function testCurrencyMismatchCarriesTheChargeCurrency(): void
+    {
+        try {
+            $this->gp()->createRefund('CURRENCY-MISMATCH', '50', null, null, 'RON');
+            $this->fail('no exception');
+        } catch (GembaPayException $e) {
+            $this->assertSame(400, $e->getStatusCode());
+            $this->assertSame('currency_mismatch', $e->getErrorCode());
+            $this->assertSame('EUR', $e->getResponse()['chargeCurrency']);
+        }
+    }
+
+    // 1.4.7 (audit 26.12.2026 A26-133): a body that cannot be JSON (invalid UTF-8) is a clear error, not an empty request.
+    public function testInvalidUtf8IsRefusedBeforeTheRequest(): void
+    {
+        try {
+            $this->gp()->createRefund('ORDER-1', '1.00', "bad \xB1\x31 text", 'refund-key-utf8');
+            $this->fail('invalid UTF-8 accepted');
+        } catch (GembaPayException $e) {
+            $this->assertSame('invalid_param', $e->getErrorCode());
+            $this->assertNull($e->getStatusCode());
+            $this->assertInstanceOf(\JsonException::class, $e->getPrevious());
+        }
+    }
+
     public function testHeaderInjectionRefused(): void
     {
         try {

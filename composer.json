@@ -30,8 +30,8 @@
     ],
     "support": {
         "email": "contacts@gembapay.com",
-        "issues": "https://github.com/ivanovslavy/gembapay/issues",
-        "source": "https://github.com/ivanovslavy/gembapay",
+        "issues": "https://github.com/ivanovslavy/gembapay-php/issues",
+        "source": "https://github.com/ivanovslavy/gembapay-php",
         "docs": "https://gembapay.com/docs"
     },
     "require": {

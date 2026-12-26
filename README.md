@@ -174,6 +174,7 @@ switch ($event['event']) {
         }
         break;
     case 'payment.refunded':   // $event['refund'] + $event['payment']['fullyRefunded']
+    case 'payment.refund_failed': // a refund you were told about FAILED later — the money did not reach the customer
     case 'payment.failed':     // a declined attempt; the customer can still pay until expiry
     case 'payment.expired':
     case 'dispute.created':
@@ -189,16 +190,33 @@ echo json_encode(['received' => true]);
 Or let the SDK do the answering (since 1.4.6): `handleWebhook()` verifies the signature, skips an event your `$seen`
 callback reports as already processed, calls your handler and sends 200 / 400 / 401 / 500:
 
+Make `$seen` **atomic** — a plain "does it exist?" lets two deliveries that arrive at the same moment both through. Claim
+the `eventId` with one insert, and give it back if your handler fails, so GembaPay's retry is processed:
+
 ```php
+// CREATE TABLE gembapay_events (event_id VARCHAR(100) PRIMARY KEY, received_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
 $gembapay->handleWebhook(
-    function (array $event) { /* … as above … */ markProcessed($event['eventId']); },
-    function (string $eventId) { return alreadyProcessed($eventId); }
+    function (array $event) use ($pdo) {
+        try {
+            handleEvent($event);                                   // … as above …
+        } catch (\Throwable $e) {
+            $pdo->prepare('DELETE FROM gembapay_events WHERE event_id = ?')->execute([$event['eventId']]);
+            throw $e;                                              // → 500, GembaPay retries
+        }
+    },
+    function (string $eventId) use ($pdo) {
+        // PostgreSQL: ON CONFLICT DO NOTHING · MySQL/MariaDB: INSERT IGNORE
+        $st = $pdo->prepare('INSERT INTO gembapay_events (event_id) VALUES (?) ON CONFLICT DO NOTHING');
+        $st->execute([$eventId]);
+        return $st->rowCount() === 0;                              // 0 rows = another delivery already has it
+    }
 );
 ```
 
-`payment.completed` is always on. The other events (`payment.refunded`, `payment.failed`,
-`payment.expired`, `dispute.created`, `dispute.closed`, `subscription.*`) are switched on per event in
-the dashboard (Webhooks). Test samples from the dashboard's "Send test" button carry `"test": true`.
+`payment.completed` is always on. The other 13 events (`payment.refunded`, `payment.refund_failed`, `payment.failed`,
+`payment.expired`, `dispute.created`, `dispute.closed` and seven `subscription.*` events incl.
+`subscription.cancel_scheduled`) are switched on per event in the dashboard (Webhooks). Test samples from the
+dashboard's "Send test" button carry `"test": true`.
 
 **Secret rotation.** After you rotate the secret in the dashboard, GembaPay signs every webhook with the
 new **and** the previous secret for 24 hours (two `v1=` values). Either secret verifies, so you can update
@@ -225,12 +243,17 @@ to it only when no V2 header is present.
 ### Refunds (API v1)
 
 The API key needs the `refunds:write` permission (Dashboard → API Keys → Permissions). Card (Stripe) and PayPal
-payments can be refunded, fully or partly, in the payment currency.
+payments can be refunded, fully or partly, in the currency the customer was **charged** in — which can differ from
+your order currency: PayPal charges a currency it does not take (e.g. RON) in EUR. Pass that currency (since 1.4.7) and
+the API refuses a refund in any other currency (`400 currency_mismatch`, `getResponse()['chargeCurrency']`) instead of
+reading your amount in the wrong currency. The charge currency is `payment.completed` → `payment.currency`.
 
 ```php
 // Keep the idempotency key with your own refund record and send the SAME key when you retry.
-$refund = $gembapay->createRefund('ORDER-456', '10.00', 'Damaged item', 'refund-ORDER-456-1');
-// { id, orderId, amount, currency, status: pending|succeeded|failed, reason, source, provider, … }
+$refund = $gembapay->createRefund('ORDER-456', '10.00', 'Damaged item', 'refund-ORDER-456-1', 'EUR');
+// { id, orderId, amount, currency, status: pending|succeeded, reason, source, provider, failureCode,
+//   failureReason, providerFailureCode, … } — pending: the provider has not confirmed yet; if it fails later,
+//   payment.refund_failed arrives. A refund that fails at once is a GembaPayException.
 
 $refunds = $gembapay->listRefunds('ORDER-456');
 $refund  = $gembapay->getRefund($refund['id']);
@@ -298,6 +321,12 @@ would exceed a limit is refused, `getResponse()['limits']` shows the limits and 
 `403 merchant_suspended` (the account is suspended — every key, test and live, is refused) ·
 `400 NO_PAYMENT_METHOD` (connect Stripe or PayPal first — in test mode too) · `409 Order ID already exists` ·
 `403 missing_scope` (v1 write without the permission).
+
+A payment provider's own status and text never reach you: a provider problem is `502 provider_auth_error`,
+`provider_not_configured`, `provider_unavailable` or `provider_error`, or `400 provider_declined` (with
+`getResponse()['providerCode']` when Stripe/PayPal gave a plain reason code). Refund currency: `400 currency_mismatch`,
+`currency_required`, `invalid_currency`. A request body that cannot be JSON (invalid UTF-8) throws `invalid_param`
+before anything is sent.
 
 ## Laravel Integration
 
@@ -367,7 +396,7 @@ Test mode also needs Stripe or PayPal connected in the dashboard, otherwise `cre
 | `getPayment($orderId)` | `GET /api/merchant/payment/:orderId` | `{ success, order }` |
 | `getPaymentStatus($orderId)` | `GET /api/merchant/payment-status/:orderId` | `{ success, orderId, status, … }` |
 | `getStats()` | `GET /api/merchant/stats` | `{ success, stats }` |
-| `createRefund($orderId, $amount = null, $reason = null, $idempotencyKey = null)` | `POST /api/v1/refunds` | refund |
+| `createRefund($orderId, $amount = null, $reason = null, $idempotencyKey = null, $currency = null)` | `POST /api/v1/refunds` | refund |
 | `listRefunds($orderId = null, $limit = null)` | `GET /api/v1/refunds` | refunds |
 | `getRefund($id)` | `GET /api/v1/refunds/:id` | refund |
 | `createPaymentLink($params, $idempotencyKey = null)` | `POST /api/v1/payment-links` | payment link |
@@ -395,7 +424,7 @@ One-off payments: 1% + €0.20. Subscriptions: 1% of each billing cycle, with no
 
 ## Requirements
 
-- PHP >= 7.4
+- PHP >= 7.4 (tested on 7.4 and 8.3; the `#[\SensitiveParameter]` redaction works from PHP 8.2)
 - ext-curl
 - ext-json
 

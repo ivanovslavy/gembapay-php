@@ -15,6 +15,11 @@ if ($path === '/api/merchant/payment-request' && $echo['body']['orderId'] === 'N
     echo json_encode(['error' => 'No payment method is enabled for this merchant. Connect Stripe or PayPal in the merchant dashboard first.', 'code' => 'NO_PAYMENT_METHOD']);
     return;
 }
+if ($path === '/api/v1/refunds' && $_SERVER['REQUEST_METHOD'] === 'POST' && ($echo['body']['orderId'] ?? '') === 'CURRENCY-MISMATCH') {
+    http_response_code(400);
+    echo json_encode(['error' => 'This payment was charged in EUR, so a refund amount is in EUR, not RON.', 'code' => 'currency_mismatch', 'chargeCurrency' => 'EUR']);
+    return;
+}
 if ($path === '/api/v1/refunds' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     http_response_code(201);
     echo json_encode(['success' => true, 'refund' => ['id' => 'r1', 'echo' => $echo]]);
