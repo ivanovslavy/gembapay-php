@@ -35,7 +35,7 @@ use GembaPay\GembaPay;
 
 $gembapay = new GembaPay(
     'gembapay_test_your_key',   // test key for development, gembapay_live_… in production
-    'whsec_your_webhook_secret' // Dashboard → Webhooks
+    'whsec_your_webhook_secret' // Dashboard → Payment Settings → Webhook Settings
 );
 
 $payment = $gembapay->createPayment('ORDER-123', 100.00, 'EUR', 'Order #123');
@@ -65,7 +65,8 @@ exit;
 ```
 
 `POST /api/merchant/payment-request` takes six fields: `orderId` (unique per merchant account,
-in test and live together — a reused id returns `409`), `amount` (> 0, ≤ 1,000,000), `currency`
+in test and live together — a reused id returns `409`), `amount` (> 0, at most 1,000,000 EUR or its equivalent —
+above it `400 AMOUNT_TOO_LARGE`), `currency`
 (default `EUR` since 1.2.3 and on the API since 2026-12-07 — before that `USD`; pass `'USD'` explicitly if you relied on
 it), `description`, `expiresInMinutes` (default 24 hours) and `metadata` (optional, see below). The response (`201`):
 
@@ -130,6 +131,8 @@ $order = $gembapay->getPayment('ORDER-456');
 echo $order['order']['payment']['paymentMethod'] ?? ''; // card | apple_pay | google_pay | link | revolut_pay | bancontact | eps | blik | card_present (Tap to Pay) | null (PayPal)
 echo $order['order']['payment']['provider'] ?? '';      // stripe | paypal — card vs. PayPal from here, not from order.network (a legacy field)
 ```
+
+Both read only orders of the key's own mode: a test key never sees a live order (`404`), and the other way round.
 
 ### Webhooks
 
@@ -320,7 +323,8 @@ their identity yet: live payments up to €3,000 per calendar month and €100 p
 would exceed a limit is refused, `getResponse()['limits']` shows the limits and what is used) ·
 `403 merchant_suspended` (the account is suspended — every key, test and live, is refused) ·
 `400 NO_PAYMENT_METHOD` (connect Stripe or PayPal first — in test mode too) · `409 Order ID already exists` ·
-`403 missing_scope` (v1 write without the permission).
+`403 missing_scope` (v1 write without the permission) · `400 AMOUNT_TOO_LARGE` (more than 1,000,000 EUR or its
+equivalent) · `503 read_only_failover` (GembaPay is briefly on its standby server — retry after `Retry-After` seconds).
 
 A payment provider's own status and text never reach you: a provider problem is `502 provider_auth_error`,
 `provider_not_configured`, `provider_unavailable` or `provider_error`, or `400 provider_declined` (with
@@ -407,10 +411,15 @@ Test mode also needs Stripe or PayPal connected in the dashboard, otherwise `cre
 | `verifyWebhookV2($rawBody, $header, $toleranceSec = 300)` | — | bool |
 | `parseWebhook($rawBody, $headers, $requireV2 = true)` | — | event |
 | `parseWebhookFromGlobals($requireV2 = true)` | — | event |
+| `processWebhook($rawBody, $headers, $handler, $seen = null, $requireV2 = true)` | — | HTTP status to answer (200 / 400 / 401 / 500) |
+| `handleWebhook($handler, $seen = null, $requireV2 = true)` | — | the same for the current request; sends the answer |
 | `verifyWebhook($rawBody, $signature)` | — | bool (legacy, deprecated) |
 | `isTestMode()`, `getMode()` | — | bool, `test`/`live` |
 
 `listTransactions()` is deprecated: that endpoint accepts only a dashboard login, never an API key.
+
+Subscriptions (plans, subscribe, re-price, cancel, change plan) are not wrapped by this SDK: call the REST endpoints
+with your API key — see [Subscriptions](https://github.com/ivanovslavy/gembapay/blob/main/docs/api-reference.md#subscriptions).
 
 ## Fee Structure
 
@@ -442,13 +451,14 @@ composer test
 - [Documentation](https://gembapay.com/docs)
 - [Merchant Dashboard](https://merchant-dashboard.gembapay.com)
 - [Integration Guide](https://gembapay.com/integration)
-- [GitHub](https://github.com/ivanovslavy/gembapay)
+- [API reference](https://github.com/ivanovslavy/gembapay/blob/main/docs/api-reference.md) · [Webhooks](https://github.com/ivanovslavy/gembapay/blob/main/docs/webhooks.md) (public docs: [github.com/ivanovslavy/gembapay](https://github.com/ivanovslavy/gembapay))
+- [Changelog](CHANGELOG.md)
 - [npm Package](https://www.npmjs.com/package/gembapay)
 
 ## Support
 
 - Email: contacts@gembapay.com
-- GitHub Issues: [github.com/ivanovslavy/gembapay/issues](https://github.com/ivanovslavy/gembapay/issues)
+- GitHub Issues: [github.com/ivanovslavy/gembapay-php/issues](https://github.com/ivanovslavy/gembapay-php/issues)
 
 ## License
 
