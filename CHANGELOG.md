@@ -3,6 +3,18 @@
 All notable changes to `gembapay/gembapay-php`. Versions follow [semver](https://semver.org); Packagist takes
 the version from the git tag.
 
+## 1.4.8 — 2026-12-27
+
+### Changed (API 27.12.2026, audit F1)
+- `createPayment()`, `createRefund()` and `createPaymentLink()` (`amount`, `maxTotalAmount`) check the amount format before
+  any request: an int, a finite float or a plain decimal string (`'12.50'`). A string with thousands separators, a decimal
+  comma, spaces, letters, a sign or an exponent (`'1,234.50'`, `'12,50'`, `' 12'`, `'1e3'`) throws `invalid_param`
+  (`getStatusCode()` is `null`). Since 27.12.2026 the API refuses such strings too (`400 invalid_amount`); before, it read
+  `'1,234.50'` as 1 and created a 1.00 payment.
+- `createRefund()` no longer trims a string amount (`' 12'` is refused like the API does). Numbers and plain decimal strings
+  are sent exactly as before; an open-amount link (`amount` left out, `null` or `''`) and a full refund (`null` / `''`) are
+  unchanged.
+
 ## 1.4.7 — 2026-12-26
 
 ### Added (from the 26.12.2026 audit; existing calls keep working unchanged)

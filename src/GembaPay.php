@@ -18,7 +18,7 @@ namespace GembaPay;
  */
 class GembaPay
 {
-    public const VERSION = '1.4.7';
+    public const VERSION = '1.4.8';
 
     /** Allowed clock difference for a Signature-V2 timestamp (seconds). */
     public const SIGNATURE_TOLERANCE_SEC = 300;
@@ -128,6 +128,7 @@ class GembaPay
         if ($orderId === '') {
             throw new GembaPayException('orderId is required', null, 'missing_param');
         }
+        self::checkAmountFormat($amount);
         $body = [
             'orderId' => $orderId,
             'amount' => is_string($amount) ? $amount : (float) $amount,
@@ -446,8 +447,9 @@ class GembaPay
         }
         $body = ['orderId' => $orderId];
         if ($amount !== null && $amount !== '') {
+            self::checkAmountFormat($amount); // 1.4.8: no longer trimmed — " 12" is refused like "12,50"
             // The backend wants a plain decimal with at most 2 decimals ("10", "10.5", "10.50").
-            $body['amount'] = is_string($amount) ? trim($amount) : number_format((float) $amount, 2, '.', '');
+            $body['amount'] = is_string($amount) ? $amount : number_format((float) $amount, 2, '.', '');
         }
         if ($currency !== null) {
             $body['currency'] = strtoupper($currency);
@@ -503,6 +505,12 @@ class GembaPay
      */
     public function createPaymentLink(array $params = [], ?string $idempotencyKey = null): array
     {
+        // amount: left out / null / "" = the payer chooses; otherwise the API's amount format (1.4.8), as for maxTotalAmount
+        foreach (['amount', 'maxTotalAmount'] as $field) {
+            if (isset($params[$field]) && $params[$field] !== '') {
+                self::checkAmountFormat($params[$field], $field);
+            }
+        }
         $res = $this->request('POST', '/api/v1/payment-links', $params, ['Idempotency-Key' => $idempotencyKey ?? self::newIdempotencyKey()]);
 
         return $res['paymentLink'] ?? [];
@@ -777,6 +785,23 @@ class GembaPay
         $v = $lowerHeaders[$name];
 
         return is_array($v) ? (string) reset($v) : (string) $v;
+    }
+
+    /**
+     * 1.4.8: the amount format of the API (docs/api-reference.md#amount-format) — an int, a finite float, or a plain decimal
+     * string ("12.50"). "1,234.50", "12,50", " 12", "1e3", "-5" and other types throw invalid_param before any request.
+     * Since 27.12.2026 the API refuses such strings too (400 invalid_amount); before, it read "1,234.50" as 1.
+     *
+     * @param mixed $amount
+     */
+    private static function checkAmountFormat($amount, string $name = 'amount'): void
+    {
+        $ok = is_int($amount)
+            || (is_float($amount) && is_finite($amount))
+            || (is_string($amount) && preg_match('/^\d+(\.\d+)?$/', $amount) === 1);
+        if (!$ok) {
+            throw new GembaPayException($name . ' must be a number like 1234.50 — no thousands separators or commas', null, 'invalid_param');
+        }
     }
 
     private static function newIdempotencyKey(): string

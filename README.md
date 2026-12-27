@@ -67,7 +67,9 @@ exit;
 `POST /api/merchant/payment-request` takes six fields: `orderId` (unique per merchant account,
 in test and live together — a reused id returns `409`), `amount` (> 0, at most 1,000,000 EUR or its equivalent —
 above it `400 AMOUNT_TOO_LARGE`; at most the decimals of its currency — 2 for most, none for whole-unit currencies such
-as JPY and for HUF/TWD when PayPal may charge it; more → `400 too_many_decimals`, since 2026-12-26), `currency`
+as JPY and for HUF/TWD when PayPal may charge it; more → `400 too_many_decimals`, since 2026-12-26; a number or a plain
+decimal string such as `'12.50'` — since 1.4.8 `'1,234.50'`, `'12,50'`, `' 12'`, `'1e3'` throw `invalid_param` before
+any request, and the API answers them `400 invalid_amount` since 2026-12-27), `currency`
 (default `EUR` since 1.2.3 and on the API since 2026-12-07 — before that `USD`; pass `'USD'` explicitly if you relied on
 it), `description`, `expiresInMinutes` (default 24 hours) and `metadata` (optional, see below). The response (`201`):
 
