@@ -323,4 +323,121 @@ final class RequestTest extends TestCase
             $this->assertSame('invalid_param', $e->getErrorCode());
         }
     }
+
+    // ── 1.4.10 (GembaPay audit №3, wave 2) ──
+
+    private function call(GembaPay $gp, string $method, string $path, array $headers)
+    {
+        $m = new \ReflectionMethod(GembaPay::class, 'request');
+        $m->setAccessible(true);
+
+        return $m->invoke($gp, $method, $path, null, $headers);
+    }
+
+    public function testPlainText429IsRateLimitedWithRetryAfter(): void
+    {
+        try {
+            $this->call($this->gp(), 'GET', '/api/merchant/stats', ['X-Test' => 'text-429']);
+            $this->fail('no exception');
+        } catch (GembaPayException $e) {
+            $this->assertSame(429, $e->getStatusCode());
+            $this->assertSame('rate_limited', $e->getErrorCode(), 'was invalid_response');
+            $this->assertSame(42, $e->getRetryAfter());
+            $this->assertTrue($e->isRetryable());
+            $this->assertStringContainsString('Too many requests', $e->getMessage());
+        }
+    }
+
+    public function testRetryAfterOnA503AuthUnavailable(): void
+    {
+        try {
+            $this->call($this->gp(), 'GET', '/api/merchant/stats', ['X-Test' => 'auth-503']);
+            $this->fail('no exception');
+        } catch (GembaPayException $e) {
+            $this->assertSame(503, $e->getStatusCode());
+            $this->assertSame('auth_unavailable', $e->getErrorCode());
+            $this->assertSame(5, $e->getRetryAfter());
+            $this->assertTrue($e->isRetryable());
+        }
+    }
+
+    public function testAFailedRefundCarriesItsIdempotencyKey(): void
+    {
+        try {
+            $this->gp()->createRefund('PROVIDER-DOWN', '5.00');
+            $this->fail('no exception');
+        } catch (GembaPayException $e) {
+            $this->assertSame('provider_unavailable', $e->getErrorCode());
+            $key = $e->getIdempotencyKey();
+            $this->assertNotNull($key, 'the random default key is on the exception');
+            $this->assertSame($e->getResponse()['echoKey'], $key, 'it is the key that was sent');
+            $this->assertTrue($e->isRetryable());
+            // retry with it
+            try {
+                $this->gp()->createRefund('PROVIDER-DOWN', '5.00', null, $key);
+            } catch (GembaPayException $e2) {
+                $this->assertSame($key, $e2->getResponse()['echoKey']);
+                $this->assertSame($key, $e2->getIdempotencyKey());
+            }
+        }
+        // a 400 is not retryable; a call without a key has none
+        try {
+            $this->gp()->createPayment('NO-METHOD', 10);
+        } catch (GembaPayException $e) {
+            $this->assertFalse($e->isRetryable());
+            $this->assertNull($e->getIdempotencyKey());
+            $this->assertNull($e->getRetryAfter());
+        }
+    }
+
+    public function testATimedOutRefundCarriesItsIdempotencyKey(): void
+    {
+        $gp = new GembaPay('gembapay_test_0123456789abcdef0123456789abcdef0123456789abcdef', null, self::$base, 1);
+        try {
+            $gp->createRefund('SLOW', null, null, 'refund-SLOW-attempt-1');
+            $this->fail('no exception');
+        } catch (GembaPayException $e) {
+            $this->assertSame('network_error', $e->getErrorCode());
+            $this->assertSame('refund-SLOW-attempt-1', $e->getIdempotencyKey());
+            $this->assertTrue($e->isRetryable());
+        }
+        sleep(3); // php -S serves one request at a time: let the slow one finish
+    }
+
+    public function testRefundFloatIsNeverRounded(): void
+    {
+        $r = $this->gp()->createRefund('ORDER-1', 10.005, null, 'k-float-1');
+        $this->assertSame('10.005', $r['echo']['body']['amount'], 'was "10.01" — the API now refuses it (too_many_decimals)');
+        $r = $this->gp()->createRefund('ORDER-1', 10.006, null, 'k-float-2');
+        $this->assertSame('10.006', $r['echo']['body']['amount']);
+        // unchanged: a float with ≤ 2 decimals, an int, a string
+        $this->assertSame('10.50', $this->gp()->createRefund('ORDER-1', 10.5, null, 'k-float-3')['echo']['body']['amount']);
+        $this->assertSame('0.30', $this->gp()->createRefund('ORDER-1', 0.1 + 0.2, null, 'k-float-4')['echo']['body']['amount']);
+        $this->assertSame('12.00', $this->gp()->createRefund('ORDER-1', 12, null, 'k-float-5')['echo']['body']['amount']);
+        $this->assertSame('7.25', $this->gp()->createRefund('ORDER-1', '7.25', null, 'k-float-6')['echo']['body']['amount']);
+    }
+
+    public function testOrderExistsCarriesThePaymentUrl(): void
+    {
+        try {
+            $this->gp()->createPayment('DUP-1', 25);
+            $this->fail('no exception');
+        } catch (GembaPayException $e) {
+            $this->assertSame(409, $e->getStatusCode());
+            $this->assertSame('order_exists', $e->getErrorCode());
+            $this->assertSame('https://payment.gembapay.com/checkout/t1', $e->getResponse()['paymentUrl']);
+        }
+    }
+
+    public function testReservedMetadataKeysOfTheApiAreRefusedBeforeTheRequest(): void
+    {
+        foreach (['channel', 'paymentRequestId', 'paymentIntentId', 'gembapayDuplicate', 'gembapayUnrecorded'] as $k) {
+            try {
+                $this->gp()->createPayment('ORDER-M', 10, 'EUR', null, null, [$k => 'x']);
+                $this->fail("$k accepted");
+            } catch (GembaPayException $e) {
+                $this->assertSame('invalid_metadata', $e->getErrorCode(), $k);
+            }
+        }
+    }
 }

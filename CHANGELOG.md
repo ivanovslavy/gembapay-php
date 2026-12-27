@@ -3,6 +3,30 @@
 All notable changes to `gembapay/gembapay-php`. Versions follow [semver](https://semver.org); Packagist takes
 the version from the git tag.
 
+## 1.4.10 — 2026-12-27
+
+### Added (GembaPay audit №3, wave 2)
+- `GembaPayException::getRetryAfter()` (seconds from `Retry-After` — `429`, `503 read_only_failover` /
+  `auth_unavailable`), `getIdempotencyKey()` (the key a refund / payment link / payout call was sent with — also the random
+  default one; retry with it and the call cannot happen twice — N3-76) and `isRetryable()` (no answer, `429`, `502`,
+  `503`, `504`). The constructor takes them as two new optional arguments at the end; existing code is unaffected.
+
+### Fixed
+- A non-JSON error keeps its status (N3-30): a plain-text `429` from the per-IP limiter is `rate_limited` (it was
+  `invalid_response`), any other non-JSON error `http_error`.
+- `createRefund()` never rounds a float (N3-85): `10.005` is sent as `"10.005"` and the API refuses it with
+  `400 too_many_decimals` (it was sent as `"10.01"` — a different amount). A float with at most 2 decimals, an int and a
+  string are sent exactly as before.
+- Metadata: the keys the API reserves `channel`, `paymentRequestId`, `paymentIntentId`, `gembapayDuplicate`,
+  `gembapayUnrecorded` are refused before the request (the API refused them already).
+
+### Docs
+- Docblocks and README match the API of 27.12.2026: minimum 1 EUR or its equivalent (`400 amount_below_minimum`,
+  `minimum`), the ceiling is 1,000,000 EUR *or its equivalent*, `503 RATE_UNAVAILABLE`, `409 order_exists` with
+  `paymentUrl` for the same open order and `order.paymentUrl` (recovering after a timeout), the Laravel example uses one
+  `orderId` per payment attempt, `503 auth_unavailable` (was a `401`), every error has a `code`, `getStats()` counts the
+  key's mode and `totalRevenue` is net of refunds and lost disputes, refunds and reads keep working at a Limited cap.
+
 ## 1.4.9 — 2026-12-27
 
 ### Changed (audit №3 N3-116 — GembaPay no longer sends the legacy signature)

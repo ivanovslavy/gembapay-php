@@ -64,14 +64,24 @@ header('Location: ' . $payment['paymentUrl']);
 exit;
 ```
 
-`POST /api/merchant/payment-request` takes six fields: `orderId` (unique per merchant account,
-in test and live together — a reused id returns `409`), `amount` (> 0, at most 1,000,000 EUR or its equivalent —
-above it `400 AMOUNT_TOO_LARGE`; at most the decimals of its currency — 2 for most, none for whole-unit currencies such
+`POST /api/merchant/payment-request` takes six fields: `orderId` (a text of 1–255 characters, unique per merchant
+account, in test and live together — a reused id returns `409 order_exists`), `amount` (at least 1 EUR or its
+equivalent — below it `400 amount_below_minimum` with `getResponse()['minimum']`, since 2026-12-27; at most 1,000,000 EUR
+or its equivalent — above it `400 AMOUNT_TOO_LARGE`; at most the decimals of its currency — 2 for most, none for whole-unit currencies such
 as JPY and for HUF/TWD when PayPal may charge it; more → `400 too_many_decimals`, since 2026-12-26; a number or a plain
 decimal string such as `'12.50'` — since 1.4.8 `'1,234.50'`, `'12,50'`, `' 12'`, `'1e3'` throw `invalid_param` before
 any request, and the API answers them `400 invalid_amount` since 2026-12-27), `currency`
 (default `EUR` since 1.2.3 and on the API since 2026-12-07 — before that `USD`; pass `'USD'` explicitly if you relied on
-it), `description`, `expiresInMinutes` (default 24 hours) and `metadata` (optional, see below). The response (`201`):
+it; an unknown code → `400 unsupported_currency`; no exchange rate ≤ 24 h for it → `503 RATE_UNAVAILABLE`, retry later or
+use EUR), `description` (text, ≤ 1000 characters), `expiresInMinutes` (default 24 hours) and `metadata` (optional, see
+below). A field of the wrong type is `400` with a code (`invalid_order_id`, `invalid_currency`, `invalid_description`).
+
+**After a timeout** do not guess: call `createPayment()` again with the same `orderId`, amount and currency. The API
+answers `409 order_exists`; when it is the same order that can still be paid, `$e->getResponse()['paymentUrl']` is its
+checkout link (also `getPayment($orderId)['order']['paymentUrl']`). A paid, expired or different order has no link —
+then create the payment under a new `orderId` (e.g. your order id plus an attempt number, see the Laravel example).
+
+The response (`201`):
 
 ```json
 {
@@ -263,6 +273,8 @@ reading your amount in the wrong currency. The charge currency is `payment.compl
 ```php
 // Keep the idempotency key with your own refund record and send the SAME key when you retry.
 $refund = $gembapay->createRefund('ORDER-456', '10.00', 'Damaged item', 'refund-ORDER-456-1', 'EUR');
+// Without your own key the SDK makes a random one; since 1.4.10 it is on the exception — retry a failed or timed-out
+// refund with $e->getIdempotencyKey(), never with a new key (or a partial refund can be made twice).
 // { id, orderId, amount, currency, status: pending|succeeded, reason, source, provider, failureCode,
 //   failureReason, providerFailureCode, … } — pending: the provider has not confirmed yet; if it fails later,
 //   payment.refund_failed arrives. A refund that fails at once is a GembaPayException.
@@ -271,7 +283,8 @@ $refunds = $gembapay->listRefunds('ORDER-456');
 $refund  = $gembapay->getRefund($refund['id']);
 ```
 
-Leave the amount out (`null`) to refund everything that is left.
+Leave the amount out (`null`) to refund everything that is left. A float amount is never rounded (since 1.4.10):
+`10.005` is sent as `"10.005"` and refused with `400 too_many_decimals` — pass the exact amount, ideally as a string.
 
 ### Payment links (API v1)
 
@@ -295,8 +308,14 @@ $gembapay->deletePaymentLink($link['id']);
 
 ```php
 $stats = $gembapay->getStats();
-// { success, stats: { totalRevenue, totalTransactions, successRate, recentTransactions } } — last 30 days, USD
+// { success, stats: { totalRevenue, totalTransactions, successRate, recentTransactions, rateKnown } }
 ```
+
+Everything is counted in **the key's mode** (a test key counts test payments, a live key live payments): `totalRevenue`
+— USD, completed payments of the last 30 days, net of succeeded refunds and lost disputes; `totalTransactions` — every
+payment of that mode, all time; `successRate` — % of the last 30 days' payments that are still completed (refunds lower
+it; failed checkout attempts are not payments and are not counted); `recentTransactions` — completed payments of the last
+30 days; `rateKnown: false` — a payment had no exchange rate and is not in the total.
 
 ### Partner statements
 
@@ -323,15 +342,27 @@ try {
     $e->getErrorCode();  // e.g. NO_PAYMENT_METHOD, missing_scope, idempotency_key_reused
     $e->getMessage();    // the backend's "error" text
     $e->getResponse();   // the decoded error body
+    $e->isRetryable();   // since 1.4.10: true for no answer, 429, 502, 503, 504 — the same call may be repeated later
+    $e->getRetryAfter(); // since 1.4.10: seconds from the Retry-After header (429, 503), else null
+    $e->getIdempotencyKey(); // since 1.4.10: the key a refund / payment link was sent with — reuse it when you retry
 }
 ```
 
-Common cases: `401` invalid, disabled or expired key · `403 kyc_required` (live key before KYC is approved) ·
+Since the API of 2026-12-27 every error has a code — a specific one, else the generic code of the status
+(`invalid_request`, `not_found`, `conflict`, `internal_error` …). A `429` from the per-IP limiter is `rate_limited` also
+when it is not JSON (since 1.4.10; it used to be `invalid_response`).
+
+Common cases: `401` invalid, disabled or expired key (`invalid_api_key`, `api_key_disabled`, `api_key_expired`,
+`missing_api_key`) · `503 auth_unavailable` (the key could not be checked right now — retry after `getRetryAfter()`; it
+is not a revoked key) · `403 kyc_required` (live key before KYC is approved) ·
 `403 monthly_limit_reached` / `403 daily_limit_reached` (Limited mode — no legal representative has verified
 their identity yet: live payments up to €3,000 per calendar month and €100 per calendar day; a payment that
-would exceed a limit is refused, `getResponse()['limits']` shows the limits and what is used) ·
+would exceed a limit is refused, `getResponse()['limits']` shows the limits and what is used; refunds and reading
+orders keep working at the limit) ·
 `403 merchant_suspended` (the account is suspended — every key, test and live, is refused) ·
-`400 NO_PAYMENT_METHOD` (connect Stripe or PayPal first — in test mode too) · `409 Order ID already exists` ·
+`400 NO_PAYMENT_METHOD` (connect Stripe or PayPal first — in test mode too) · `409 order_exists` (with `paymentUrl` for
+the same open order) · `400 amount_below_minimum` (less than 1 EUR or its equivalent) · `503 RATE_UNAVAILABLE` (no
+exchange rate ≤ 24 h) ·
 `403 missing_scope` (v1 write without the permission) · `400 AMOUNT_TOO_LARGE` (more than 1,000,000 EUR or its
 equivalent) · `400 too_many_decimals` (more decimals than the currency allows) · `400 currency_retired` (a currency the
 euro has replaced) · `503 read_only_failover` (GembaPay is briefly on its standby server — retry after `Retry-After` seconds).
@@ -368,7 +399,14 @@ public function checkout(Request $request, GembaPay $gembapay)
         'is_test'    => $gembapay->isTestMode(),
     ]);
 
-    $payment = $gembapay->createPayment((string) $order->id, $order->amount, $order->currency);
+    // One GembaPay orderId per payment ATTEMPT (an orderId can be used only once, in test and live together):
+    // a second attempt for the same order — after an expired checkout — gets a new one. Store it on the order
+    // and look the order up by it in the webhook.
+    $order->increment('payment_attempt');
+    $gembapayOrderId = $order->id . '-' . $order->payment_attempt;
+    $order->update(['gembapay_order_id' => $gembapayOrderId]);
+
+    $payment = $gembapay->createPayment($gembapayOrderId, $order->amount, $order->currency);
 
     return redirect($payment['paymentUrl']);
 }
