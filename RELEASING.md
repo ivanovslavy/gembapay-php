@@ -40,8 +40,9 @@ $expected = hash_hmac('sha256', $t . '.' . $rawBody, $secret);   // try every v1
 hash_equals($expected, $v1);                                       // and |now - t| <= 300
 ```
 
-**Legacy.** `X-GembaPay-Signature` = bare hex HMAC-SHA256 over the raw body, **no `sha256=` prefix**
-(prefixing it, as pre-1.0.1 releases did, rejects every genuine webhook). Kept for old integrations only.
+**Legacy (no longer sent since 27.12.2026).** `X-GembaPay-Signature` was bare hex HMAC-SHA256 over the raw body,
+with no timestamp. GembaPay stopped sending it (audit №3 N3-116) and since 1.4.9 the SDK refuses it everywhere;
+`signature_legacy` in the fixtures is kept only to prove that.
 
 Always verify against the **raw body** (`file_get_contents('php://input')`), never a re-encoded copy.
 `tests/fixtures/webhook-v2.json` was signed by the backend's own code — if the backend's signer changes,

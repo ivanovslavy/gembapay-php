@@ -18,7 +18,7 @@ namespace GembaPay;
  */
 class GembaPay
 {
-    public const VERSION = '1.4.8';
+    public const VERSION = '1.4.9';
 
     /** Allowed clock difference for a Signature-V2 timestamp (seconds). */
     public const SIGNATURE_TOLERANCE_SEC = 300;
@@ -610,24 +610,15 @@ class GembaPay
     }
 
     /**
-     * Verify the legacy X-GembaPay-Signature header: bare hex HMAC-SHA256 over the raw body, no timestamp,
-     * so NO replay protection. GembaPay still sends it next to V2, for old integrations only.
+     * Since 1.4.9 the same check as verifyWebhookV2(): pass the X-GembaPay-Signature-V2 header value.
+     * GembaPay no longer sends the legacy X-GembaPay-Signature (a bare HMAC of the body with no timestamp, replayable
+     * for ever — audit №3 N3-116), so a legacy value returns false. Kept so existing code keeps loading.
      *
      * @deprecated 1.1.0 Use verifyWebhookV2() or parseWebhook().
      */
     public function verifyWebhook(string $payload, string $signature): bool
     {
-        $this->requireSecret();
-        if ($signature === '') {
-            return false;
-        }
-        foreach ($this->webhookSecrets as $secret) {
-            if (hash_equals(hash_hmac('sha256', $payload, $secret), $signature)) {
-                return true;
-            }
-        }
-
-        return false;
+        return $this->verifyWebhookV2($payload, $signature);
     }
 
     /**
@@ -635,8 +626,8 @@ class GembaPay
      *
      * @param string $rawBody   Raw request body
      * @param array  $headers   Request headers (any case), e.g. getallheaders(); or ['X-GembaPay-Signature-V2' => …]
-     * @param bool   $requireV2 true (default): only Signature-V2 is accepted. false: fall back to the legacy
-     *                          header when no V2 header is present (not recommended).
+     * @param bool   $requireV2 Ignored since 1.4.9 — only Signature-V2 is accepted (GembaPay no longer sends the
+     *                          legacy X-GembaPay-Signature). Kept for compatibility.
      * @return array The event: { event, eventId, testMode, timestamp, payment?, refund?, dispute?, … }
      * @throws GembaPayException 401 invalid_signature, 400 invalid_payload
      */
@@ -644,12 +635,8 @@ class GembaPay
     {
         $h = array_change_key_case($headers, CASE_LOWER);
         $v2 = self::headerValue($h, 'x-gembapay-signature-v2');
-        $legacy = self::headerValue($h, 'x-gembapay-signature');
 
-        $valid = $v2 !== ''
-            ? $this->verifyWebhookV2($rawBody, $v2)
-            : (!$requireV2 && $this->verifyWebhook($rawBody, $legacy));
-        if (!$valid) {
+        if (!$this->verifyWebhookV2($rawBody, $v2)) {
             throw new GembaPayException('Invalid webhook signature', 401, 'invalid_signature');
         }
 
@@ -707,7 +694,6 @@ class GembaPay
         $raw = (string) file_get_contents('php://input');
         $headers = [
             'x-gembapay-signature-v2' => $_SERVER['HTTP_X_GEMBAPAY_SIGNATURE_V2'] ?? '',
-            'x-gembapay-signature' => $_SERVER['HTTP_X_GEMBAPAY_SIGNATURE'] ?? '',
         ];
         $status = $this->processWebhook($raw, $headers, $handler, $seen, $requireV2);
         if (!headers_sent()) {
@@ -727,7 +713,6 @@ class GembaPay
         $raw = (string) file_get_contents('php://input');
         $headers = [
             'x-gembapay-signature-v2' => $_SERVER['HTTP_X_GEMBAPAY_SIGNATURE_V2'] ?? '',
-            'x-gembapay-signature' => $_SERVER['HTTP_X_GEMBAPAY_SIGNATURE'] ?? '',
         ];
 
         return $this->parseWebhook($raw, $headers, $requireV2);
