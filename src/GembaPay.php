@@ -18,7 +18,7 @@ namespace GembaPay;
  */
 class GembaPay
 {
-    public const VERSION = '1.4.9';
+    public const VERSION = '1.4.10';
 
     /** Allowed clock difference for a Signature-V2 timestamp (seconds). */
     public const SIGNATURE_TOLERANCE_SEC = 300;
@@ -110,9 +110,14 @@ class GembaPay
      * the customer back to your site: after paying they see GembaPay's confirmation page, and your
      * system learns the result from the payment.completed webhook (or getPaymentStatus()).
      *
-     * @param string       $orderId     Your order id — unique per merchant account (409 if it was used before,
-     *                                  in test or live)
-     * @param float|string $amount      Amount in $currency, > 0 and ≤ 1,000,000
+     * @param string       $orderId     Your order id — unique per merchant account (409 order_exists if it was used
+     *                                  before, in test or live). After a timeout call again with the same orderId,
+     *                                  amount and currency: when it is the same order that can still be paid, the
+     *                                  exception's getResponse()['paymentUrl'] is its checkout link (also
+     *                                  getPayment($orderId)['order']['paymentUrl']); otherwise use a new orderId.
+     * @param float|string $amount      Amount in $currency: at least 1 EUR or its equivalent (400 amount_below_minimum,
+     *                                  getResponse()['minimum']) and at most 1,000,000 EUR or its equivalent
+     *                                  (400 AMOUNT_TOO_LARGE); no exchange rate ≤ 24 h → 503 RATE_UNAVAILABLE
      * @param string       $currency    ISO code (default EUR since 1.2.3; was USD)
      * @param string|null  $description Shown on the checkout page (default "Payment for <orderId>")
      * @param int|null     $expiresInMinutes How long it can be paid: 5 … 1440 minutes (default 24 hours)
@@ -312,7 +317,8 @@ class GembaPay
             return 'metadata may have at most 20 keys (got ' . count($m) . ')';
         }
         $reserved = ['orderId', 'merchantId', 'merchantEmail', 'feeRate', 'fixedFeeEur', 'feeInEur', 'feeInPaymentCurrency',
-            'paymentCurrency', 'paymentAmount', 'gembapayRefundId', '__proto__', 'constructor', 'prototype'];
+            'paymentCurrency', 'paymentAmount', 'gembapayRefundId', 'channel', 'paymentRequestId', 'paymentIntentId',
+            'gembapayDuplicate', 'gembapayUnrecorded', '__proto__', 'constructor', 'prototype']; // 1.4.10: the API's full list
         $out = [];
         foreach ($m as $k => $v) {
             $k = (string) $k;
@@ -374,7 +380,8 @@ class GembaPay
      * One of YOUR orders (scoped to your account):
      * { success, order: { orderId, status, amountUsd, amountOriginal, currency, currencyOriginal, description,
      *   customerEmail, metadata, network, paymentMode, merchantAddress, isTestMode, createdAt, completedAt,
-     *   expiresAt, payment: { txHash, blockNumber, status, paymentMethod, network, provider, confirmedAt } | null } }
+     *   expiresAt, paymentUrl, payment: { txHash, blockNumber, status, paymentMethod, network, provider, confirmedAt } | null } }
+     * paymentUrl (API since 2026-12-27): the buyer's checkout link while the order is pending and not expired, else null.
      * payment.provider ('stripe' | 'paypal') and payment.network ('stripe' | 'paypal') describe the payment itself (since
      * API 2026-12-17) — decide card vs. PayPal from payment.provider, never from the order-level `network` (a legacy field
      * that holds a fixed placeholder for card and PayPal orders).
@@ -397,7 +404,12 @@ class GembaPay
     // ── Merchant ─────────────────────────────────────────
 
     /**
-     * Last 30 days, in USD: { success, stats: { totalRevenue, totalTransactions, successRate, recentTransactions } }
+     * { success, stats: { totalRevenue, totalTransactions, successRate, recentTransactions, rateKnown } } — everything in
+     * THIS KEY'S MODE (a test key counts test payments, a live key live payments):
+     * totalRevenue = USD, completed payments of the last 30 days, net of succeeded refunds and lost disputes;
+     * totalTransactions = every payment of this mode, all time; successRate = % of the last 30 days' payments that are
+     * still completed (refunds lower it; failed checkout attempts are not payments); recentTransactions = completed
+     * payments of the last 30 days; rateKnown = false when a payment had no exchange rate and is left out of the total.
      */
     public function getStats(): array
     {
@@ -424,12 +436,15 @@ class GembaPay
      * The API key needs the "refunds:write" permission (dashboard → API Keys → Permissions).
      *
      * @param string            $orderId        Your order id
-     * @param float|string|null $amount         In the currency the payment was CHARGED in, at most 2 decimals; null =
-     *                                          everything left
+     * @param float|string|null $amount         In the currency the payment was CHARGED in, at most the currency's
+     *                                          decimals (2 for most); null = everything left. Since 1.4.10 a float is
+     *                                          never rounded: 10.005 is sent as "10.005" and the API answers
+     *                                          400 too_many_decimals (it was sent as "10.01").
      * @param string|null       $reason
      * @param string|null       $idempotencyKey Pass the SAME key when you retry after a timeout so the refund
      *                                          cannot happen twice (8–255 chars: A-Z a-z 0-9 _ - : .).
-     *                                          Default: a new random key.
+     *                                          Default: a new random key — since 1.4.10 it is on the exception
+     *                                          (getIdempotencyKey()): retry with it, never with a new key.
      * @param string|null       $currency       (since 1.4.7) ISO code of the charge currency the amount is in. The API
      *                                          refuses any other currency (400 currency_mismatch, response
      *                                          chargeCurrency) — e.g. PayPal charges a RON order in EUR. null = the
@@ -448,8 +463,9 @@ class GembaPay
         $body = ['orderId' => $orderId];
         if ($amount !== null && $amount !== '') {
             self::checkAmountFormat($amount); // 1.4.8: no longer trimmed — " 12" is refused like "12,50"
-            // The backend wants a plain decimal with at most 2 decimals ("10", "10.5", "10.50").
-            $body['amount'] = is_string($amount) ? $amount : number_format((float) $amount, 2, '.', '');
+            // audit №3 N3-85 (1.4.10): never round money. A float with at most 2 decimals is sent as before ("10.50");
+            // one with more is sent exactly ("10.005") and the API refuses it (too_many_decimals) — it was "10.01".
+            $body['amount'] = is_string($amount) ? $amount : self::refundAmountString($amount);
         }
         if ($currency !== null) {
             $body['currency'] = strtoupper($currency);
@@ -789,6 +805,25 @@ class GembaPay
         }
     }
 
+    /**
+     * A refund amount (int / float) as a decimal string without rounding (N3-85).
+     *
+     * @param int|float $amount
+     */
+    private static function refundAmountString($amount): string
+    {
+        if (is_int($amount)) {
+            return number_format($amount, 2, '.', '');
+        }
+        $exact = sprintf('%.15g', $amount); // the float's decimal value (15 significant digits: no binary noise)
+        if (!preg_match('/^\d+(\.\d+)?$/', $exact)) {
+            throw new GembaPayException('amount must be a number like 1234.50 — no thousands separators or commas', null, 'invalid_param');
+        }
+        $decimals = strpos($exact, '.') === false ? 0 : strlen($exact) - strpos($exact, '.') - 1;
+
+        return $decimals <= 2 ? number_format($amount, 2, '.', '') : $exact;
+    }
+
     private static function newIdempotencyKey(): string
     {
         $b = random_bytes(16);
@@ -836,7 +871,22 @@ class GembaPay
             }
         }
 
+        // The Retry-After header (429 / 503) and the Idempotency-Key go on the exception (since 1.4.10).
+        $idempotencyKey = isset($extraHeaders['Idempotency-Key']) ? (string) $extraHeaders['Idempotency-Key'] : null;
+        $retryAfter = null;
         $ch = curl_init();
+        curl_setopt($ch, CURLOPT_HEADERFUNCTION, static function ($ch, string $line) use (&$retryAfter): int {
+            if (stripos($line, 'retry-after:') === 0) {
+                $v = trim(substr($line, 12));
+                if (preg_match('/^\d+$/', $v)) {
+                    $retryAfter = (int) $v;
+                } elseif (($t = strtotime($v)) !== false) {
+                    $retryAfter = max(0, $t - time());
+                }
+            }
+
+            return strlen($line);
+        });
         curl_setopt_array($ch, [
             CURLOPT_URL => $this->baseUrl . $path,
             CURLOPT_RETURNTRANSFER => true,
@@ -859,7 +909,7 @@ class GembaPay
         }
 
         if ($response === false || $error !== '') {
-            throw new GembaPayException('Network error: ' . $error, null, 'network_error');
+            throw new GembaPayException('Network error: ' . $error, null, 'network_error', null, null, null, $idempotencyKey);
         }
         if ($raw && $statusCode >= 200 && $statusCode < 400) {
             return (string) $response;
@@ -867,6 +917,12 @@ class GembaPay
 
         $data = json_decode((string) $response, true);
         if (!is_array($data)) {
+            if ($statusCode >= 400) {
+                // audit №3 N3-30 (1.4.10): an error that is not JSON (older per-IP rate limiter: plain-text 429, a proxy page)
+                // keeps its status: 429 → rate_limited (retry after getRetryAfter()), anything else → http_error.
+                $text = substr(trim(strip_tags((string) $response)), 0, 300);
+                throw new GembaPayException($text !== '' ? $text : "HTTP {$statusCode}", $statusCode, $statusCode === 429 ? 'rate_limited' : 'http_error', null, null, $retryAfter, $idempotencyKey);
+            }
             throw new GembaPayException("Invalid response from API (HTTP {$statusCode})", $statusCode ?: null, 'invalid_response');
         }
 
@@ -876,7 +932,7 @@ class GembaPay
             if (isset($data['message']) && isset($data['error']) && $data['message'] !== $data['error']) {
                 $message .= ': ' . $data['message'];
             }
-            throw new GembaPayException((string) $message, $statusCode, isset($data['code']) ? (string) $data['code'] : null, $data);
+            throw new GembaPayException((string) $message, $statusCode, isset($data['code']) ? (string) $data['code'] : null, $data, null, $retryAfter, $idempotencyKey);
         }
 
         return $data;

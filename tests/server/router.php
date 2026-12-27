@@ -10,6 +10,36 @@ $echo = [
     'body' => json_decode((string) file_get_contents('php://input'), true),
 ];
 header('Content-Type: application/json');
+// 1.4.10 (audit №3 N3-30, N3-76, N3-29): a plain-text 429 with Retry-After, a 503 with Retry-After, a refund the provider
+// could not take (502), a timeout, a reused orderId
+if ($path === '/api/merchant/stats' && ($echo['headers']['x-test'] ?? '') === 'text-429') {
+    http_response_code(429);
+    header('Content-Type: text/plain');
+    header('Retry-After: 42');
+    echo 'Too many requests from this IP, please try again later.';
+    return;
+}
+if ($path === '/api/merchant/stats' && ($echo['headers']['x-test'] ?? '') === 'auth-503') {
+    http_response_code(503);
+    header('Retry-After: 5');
+    echo json_encode(['error' => 'The API key could not be checked right now. Please try again in a few seconds.', 'code' => 'auth_unavailable']);
+    return;
+}
+if ($path === '/api/v1/refunds' && $_SERVER['REQUEST_METHOD'] === 'POST' && ($echo['body']['orderId'] ?? '') === 'PROVIDER-DOWN') {
+    http_response_code(502);
+    echo json_encode(['error' => 'The payment provider could not be reached', 'code' => 'provider_unavailable', 'echoKey' => $echo['headers']['idempotency-key'] ?? null]);
+    return;
+}
+if ($path === '/api/v1/refunds' && $_SERVER['REQUEST_METHOD'] === 'POST' && ($echo['body']['orderId'] ?? '') === 'SLOW') {
+    sleep(3);
+    echo json_encode(['success' => true, 'refund' => ['id' => 'late']]);
+    return;
+}
+if ($path === '/api/merchant/payment-request' && ($echo['body']['orderId'] ?? '') === 'DUP-1') {
+    http_response_code(409);
+    echo json_encode(['error' => 'Order ID already exists', 'code' => 'order_exists', 'orderId' => 'DUP-1', 'status' => 'pending', 'paymentUrl' => 'https://payment.gembapay.com/checkout/t1']);
+    return;
+}
 if ($path === '/api/merchant/payment-request' && $echo['body']['orderId'] === 'NO-METHOD') {
     http_response_code(400);
     echo json_encode(['error' => 'No payment method is enabled for this merchant. Connect Stripe or PayPal in the merchant dashboard first.', 'code' => 'NO_PAYMENT_METHOD']);
