@@ -273,6 +273,47 @@ final class RequestTest extends TestCase
         }
     }
 
+    // 1.4.8 (API 27.12.2026, audit F1): an amount is a number or a plain decimal string. "1,234.50" was read by the API as 1
+    // (a 1.00 payment), "12,50" as 12; the SDK now refuses such strings before any request.
+    private const BAD_AMOUNTS = ['1,234.50', '12,50', '19,99', '12abc', ' 12', '12 ', '1e3', '+5', '.5', '-5'];
+
+    private function assertRefusedAmount(callable $call, string $what): void
+    {
+        try {
+            $call();
+            $this->fail($what . ' accepted');
+        } catch (GembaPayException $e) {
+            $this->assertSame('invalid_param', $e->getErrorCode(), $what);
+            $this->assertNull($e->getStatusCode(), $what . ': refused before any request');
+            $this->assertStringContainsString('must be a number like 1234.50 — no thousands separators or commas', $e->getMessage(), $what);
+        }
+    }
+
+    public function testMalformedAmountStringsNeverLeaveTheClient(): void
+    {
+        foreach (array_merge(self::BAD_AMOUNTS, [true, [], [12], NAN, INF]) as $bad) {
+            $w = var_export($bad, true);
+            $this->assertRefusedAmount(fn () => $this->gp()->createPayment('ORDER-F', $bad), 'createPayment ' . $w);
+            $this->assertRefusedAmount(fn () => $this->gp()->createRefund('ORDER-F', $bad, null, 'refund-key-fmt'), 'createRefund ' . $w);
+            $this->assertRefusedAmount(fn () => $this->gp()->createPaymentLink(['amount' => $bad, 'currency' => 'EUR'], 'link-key-fmt'), 'createPaymentLink ' . $w);
+            $this->assertRefusedAmount(fn () => $this->gp()->createPaymentLink(['multiUse' => true, 'maxTotalAmount' => $bad], 'link-key-fmt2'), 'maxTotalAmount ' . $w);
+        }
+    }
+
+    public function testValidAmountsAreSentAsBefore(): void
+    {
+        $this->assertSame('12.50', $this->gp()->createPayment('ORDER-V', '12.50')['echo']['body']['amount']);
+        $this->assertSame('1234.50', $this->gp()->createPayment('ORDER-V', '1234.50')['echo']['body']['amount']);
+        $this->assertSame(12.5, $this->gp()->createPayment('ORDER-V', 12.5)['echo']['body']['amount']);
+        $this->assertEquals(1000, $this->gp()->createPayment('ORDER-V', 1000, 'JPY')['echo']['body']['amount']);
+        $this->assertSame('5.00', $this->gp()->createRefund('ORDER-V', '5.00', null, 'refund-key-v1')['echo']['body']['amount']);
+        $this->assertSame('5.00', $this->gp()->createRefund('ORDER-V', 5, null, 'refund-key-v2')['echo']['body']['amount']);
+        $this->assertArrayNotHasKey('amount', $this->gp()->createRefund('ORDER-V', '', null, 'refund-key-v3')['echo']['body'], '"" = everything left, as before');
+        $open = $this->gp()->createPaymentLink(['amount' => null, 'currency' => 'EUR'], 'link-key-v1')['echo']['body'];
+        $this->assertNull($open['amount'], 'an open-amount link as before');
+        $this->assertSame('500.00', $this->gp()->createPaymentLink(['amount' => 49.9, 'multiUse' => true, 'maxTotalAmount' => '500.00'], 'link-key-v2')['echo']['body']['maxTotalAmount']);
+    }
+
     public function testHeaderInjectionRefused(): void
     {
         try {
