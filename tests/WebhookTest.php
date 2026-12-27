@@ -86,12 +86,17 @@ final class WebhookTest extends TestCase
         $this->assertFalse($gp->verifyWebhookV2($this->body, 't=1764489601,' . $sig, 300, $this->f['t']));
     }
 
-    public function testLegacySignature(): void
+    // 1.4.9 (audit №3 N3-116): GembaPay no longer sends the legacy X-GembaPay-Signature; verifyWebhook() checks V2 only.
+    public function testVerifyWebhookIsV2Only(): void
     {
         $gp = $this->client($this->f['secret_current']);
-        $this->assertTrue($gp->verifyWebhook($this->body, $this->f['signature_legacy']));
+        $this->assertFalse($gp->verifyWebhook($this->body, $this->f['signature_legacy']), 'legacy body-only signature refused');
         $this->assertFalse($gp->verifyWebhook($this->body, 'sha256=' . $this->f['signature_legacy']));
         $this->assertFalse($gp->verifyWebhook($this->body, ''));
+        $t = time();
+        $this->assertTrue($gp->verifyWebhook($this->body, 't=' . $t . ',v1=' . hash_hmac('sha256', $t . '.' . $this->body, $this->f['secret_current'])));
+        $old = $t - 3600;
+        $this->assertFalse($gp->verifyWebhook($this->body, 't=' . $old . ',v1=' . hash_hmac('sha256', $old . '.' . $this->body, $this->f['secret_current'])));
     }
 
     public function testParseWebhookRequiresV2ByDefault(): void
@@ -104,8 +109,16 @@ final class WebhookTest extends TestCase
             $this->assertSame(401, $e->getStatusCode());
             $this->assertSame('invalid_signature', $e->getErrorCode());
         }
-        $event = $gp->parseWebhook($this->body, ['X-GembaPay-Signature' => $this->f['signature_legacy']], false);
-        $this->assertSame('payment.completed', $event['event']);
+        // 1.4.9: $requireV2 = false no longer allows the legacy header (GembaPay does not send it any more)
+        try {
+            $gp->parseWebhook($this->body, ['X-GembaPay-Signature' => $this->f['signature_legacy']], false);
+            $this->fail('legacy-only webhook accepted with $requireV2 = false');
+        } catch (GembaPayException $e) {
+            $this->assertSame('invalid_signature', $e->getErrorCode());
+        }
+        $this->assertSame(401, $gp->processWebhook($this->body, ['X-GembaPay-Signature' => $this->f['signature_legacy']], function (): void {
+            $this->fail('handler called for a legacy-only webhook');
+        }, null, false));
     }
 
     public function testParseWebhookWithV2HeaderAnyCase(): void

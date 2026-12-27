@@ -248,9 +248,9 @@ if ($gembapay->verifyWebhookV2($raw, $header)) {
 }
 ```
 
-The legacy `X-GembaPay-Signature` header (bare HMAC over the body, no timestamp) is still sent for old
-integrations. `verifyWebhook()` checks it but is deprecated; `parseWebhook($raw, $headers, false)` falls back
-to it only when no V2 header is present.
+GembaPay sends only `X-GembaPay-Signature-V2`: the legacy `X-GembaPay-Signature` header (bare HMAC over the
+body, no timestamp) is no longer sent since 27.12.2026. Since 1.4.9 the SDK accepts V2 only: `$requireV2 = false`
+is ignored, and the deprecated `verifyWebhook()` is the same check as `verifyWebhookV2()` (pass the V2 header value).
 
 ### Refunds (API v1)
 
@@ -419,11 +419,11 @@ Test mode also needs Stripe or PayPal connected in the dashboard, otherwise `cre
 | `setPaymentLinkStatus($id, 'active'\|'disabled')` | `PATCH /api/v1/payment-links/:id` | payment link |
 | `deletePaymentLink($id)` | `DELETE /api/v1/payment-links/:id` | `{ success, ok }` |
 | `verifyWebhookV2($rawBody, $header, $toleranceSec = 300)` | — | bool |
-| `parseWebhook($rawBody, $headers, $requireV2 = true)` | — | event |
-| `parseWebhookFromGlobals($requireV2 = true)` | — | event |
-| `processWebhook($rawBody, $headers, $handler, $seen = null, $requireV2 = true)` | — | HTTP status to answer (200 / 400 / 401 / 500) |
-| `handleWebhook($handler, $seen = null, $requireV2 = true)` | — | the same for the current request; sends the answer |
-| `verifyWebhook($rawBody, $signature)` | — | bool (legacy, deprecated) |
+| `parseWebhook($rawBody, $headers)` | — | event (Signature-V2 only; the old `$requireV2` argument is ignored since 1.4.9) |
+| `parseWebhookFromGlobals()` | — | event |
+| `processWebhook($rawBody, $headers, $handler, $seen = null)` | — | HTTP status to answer (200 / 400 / 401 / 500) |
+| `handleWebhook($handler, $seen = null)` | — | the same for the current request; sends the answer |
+| `verifyWebhook($rawBody, $header)` | — | bool — deprecated; since 1.4.9 the same as `verifyWebhookV2()` |
 | `isTestMode()`, `getMode()` | — | bool, `test`/`live` |
 
 `listTransactions()` is deprecated: that endpoint accepts only a dashboard login, never an API key.

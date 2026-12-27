@@ -3,6 +3,18 @@
 All notable changes to `gembapay/gembapay-php`. Versions follow [semver](https://semver.org); Packagist takes
 the version from the git tag.
 
+## 1.4.9 — 2026-12-27
+
+### Changed (audit №3 N3-116 — GembaPay no longer sends the legacy signature)
+- GembaPay stopped sending `X-GembaPay-Signature` (a bare HMAC of the body with no timestamp — a captured delivery could be
+  replayed for ever against a receiver that checked only it). Every delivery carries only `X-GembaPay-Signature-V2`,
+  exactly as before.
+- `parseWebhook()`, `processWebhook()`, `handleWebhook()`, `parseWebhookFromGlobals()`: the legacy fallback is removed; the
+  `$requireV2` argument is still accepted but ignored, so a request with only the legacy header is refused (`401`).
+  Nothing changes for code that already verifies V2 (the default since 1.1.0).
+- `verifyWebhook()` (deprecated since 1.1.0) is now the same check as `verifyWebhookV2()`: pass the V2 header value; a legacy
+  bare-hex value returns `false`. The method stays, so existing code keeps loading.
+
 ## 1.4.8 — 2026-12-27
 
 ### Changed (API 27.12.2026, audit F1)
